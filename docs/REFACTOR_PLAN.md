@@ -275,24 +275,52 @@ Split cleanly into what's actually a config/code change I could do vs. what requ
 
 **Action items for the user (not fixable from inside the repo):** rotate the Groq key at console.groq.com; get a `GEMINI_API_KEY` from Google AI Studio if the six dead `gemini_*`/`gemma3_*` entries matter; sign up for NVIDIA NIM if that tier is wanted.
 
-#### 02c · Embedding upgrade (do last in Phase A)
-`EMBED_MODEL=` EmbeddingGemma or Qwen3-Embedding-0.6B. Config's own note claims ~13% better retrieval. **Requires a full KB re-embed** (`python -m jarvis.pipeline.reembed`) — one-time, off the critical path. Also test whether the new model runs on MPS, since the CPU pin at `dense.py:42` is nomic-specific.
-- **Effort:** 1 hour + re-embed runtime · **Delta:** retrieval quality, possibly latency too · **Risk:** low, but needs a step-00 baseline to prove
+#### 02c · Embedding upgrade — ⚠️ ATTEMPTED, REVERTED (2026-08-12)
+`EMBED_MODEL=` EmbeddingGemma or Qwen3-Embedding-0.6B. Config's own note claims ~13% better retrieval. **Requires a full KB re-embed** — one-time, off the critical path. Also test whether the new model runs on MPS, since the CPU pin at `dense.py:42` is nomic-specific.
+- **Effort:** 1 hour + re-embed runtime · **Delta:** retrieval quality, possibly latency too · **Risk:** low, but needs a step-00 baseline to prove — **revised: real risk, see incident below**
+
+**What actually happened, in order:**
+1. `python -m jarvis.pipeline.reembed` **didn't exist** (same species of gap as the missing `test_day1.py` noted in §1) — wrote it (`pipeline/reembed.py`).
+2. `EmbeddingGemma` is a **gated** HuggingFace repo — needs the user's own access request + HF token. Couldn't test it. `Qwen/Qwen3-Embedding-0.6B` tested clean: loads on MPS, and once warm runs at **~35-45ms**, on par with nomic's ~45-50ms on CPU (the "side benefit" the plan hoped for is real for this candidate) — made `retrieval/dense.py`'s device selection model-aware (`_embed_device()`) instead of hardcoded CPU.
+3. Set `EMBED_MODEL` in the real `~/.jarvis/.env`, backed up the live Chroma store, ran the re-embed for real.
+4. **First run crashed**: MPS OOM'd trying to allocate a ~14.6GB buffer on one batch — traced to a small number of unusually long documents (`research_kb`'s longest chunk is 13,199 chars) blowing up attention memory when padded into a batch. Forced CPU for the batch job specifically (kept MPS for runtime query embedding, which is fine at query-length).
+5. **Second run hung** — not slow, *hung*: 150+ minutes, 385% CPU, zero progress past the first batch of 64. Root cause not fully isolated (plausibly the same long-document padding problem manifesting as pathological rather than infinite compute on CPU's attention path for `trust_remote_code=True` Qwen3 at ~4K-token sequences), but conclusively **stuck**, not merely slow.
+6. **This produced a live incident**: since `EMBED_MODEL` was already pointed at Qwen3 (1024-d) in the real `.env` while the actual stored vectors were still nomic (768-d) — the re-embed never got far enough to replace them — every dense-retrieval query during this window was silently comparing incompatible vector spaces. Directly measured `local_dense_hits: 0` and `crag_score: 0.0` on every query during the affected window. **Caught, killed the hung process, reverted `EMBED_MODEL` to nomic, verified restored** (5/5 hits on a fresh query). No data was lost — the reembed script deletes and rebuilds a collection only *after* its embedding loop fully succeeds, so the hang left `research_kb`/`episodic_memory` untouched throughout.
+
+**Left in place:** `pipeline/reembed.py` (now exists, for whenever this is retried), `_embed_device()`'s model-aware MPS/CPU selection, a fixed `(0, 768)`-hardcoded dimension bug in `late_chunk_embed()`'s empty-input path (now reads the live model's real dimension instead of assuming nomic's). **Reverted:** `EMBED_MODEL` back to `nomic-ai/nomic-embed-text-v1.5`; the KB itself was never actually touched.
+
+**Before retrying:** the batching needs to be redesigned, not just retried — sort documents by length before batching (avoid mixing a 13K-char outlier with short chunks in the same padded batch), and/or cap the text actually fed to the embedder at a few thousand characters (a 13K-char single "chunk" is unusually large for RAG anyway). Don't attempt this again with naive fixed-size batching.
 
 ### Phase B — The architectural win
 
-#### 03 · Typing-time prefetch
+#### 03 · Typing-time prefetch — ⚠️ BUILT, GATE FAILED FOR TYPICAL QUERIES (2026-08-12)
 Debounced partial-query endpoint on `/ws`. Fire at ≥4 words after 300 ms idle; cache keyed by normalized prefix (mind the 80-word truncation at `engine.py:798`); on Enter reuse if embedding cosine clears threshold, else re-fire against a warm index.
 
-**Check first:** `RequestPrefetcher` already exists at `latency.py:368` and is never called. Read it before writing new code — it may be a starting point or a dead end, but it is 38 lines of someone's prior thinking.
+**Check first:** `RequestPrefetcher` already exists at `latency.py:368` and is never called. — **Checked. Confirmed dead end for this use case**, not a starting point: it's built for coding-agent keyword-category matching (`"auth" → ["jwt","oauth",...]`), its `prefetch_queue` has no consumer at all, and it has nothing to do with embeddings or semantic similarity. Built the real mechanism from scratch instead.
 
-⚠️ **Scope warning:** the WebSocket *client* JS is inlined inside `output/web_ui.py` from ~line 2739 — inside the 6,008-line god object. This step touches server and embedded frontend.
+⚠️ **Scope warning:** the WebSocket *client* JS is inlined inside `output/web_ui.py` — confirmed, touched both server and embedded frontend, verified the JS with `node --check` on the extracted `<script>` block (no way to run it in a browser here).
 - **Effort:** 2–3 days · **Delta:** TTFT → LLM-call only · **Risk:** medium
-- **GATE:** measure prefetch hit-rate. Under ~60%, tune debounce and threshold before building on it.
+- **GATE:** measure prefetch hit-rate. Under ~60%, tune debounce and threshold before building on it. — **Measured for real, and it fails the gate for typical queries. See below — this is the finding, not a placeholder.**
 
-#### 04 · Demote HyDE to DEEP_RESEARCH
-Remove from `_cognition_retrieve` (`retrieval/engine.py:118`). Measure recall@k before/after on your corpus — RAGSmith says domain-dependent, so **hypothesis, not conclusion.**
-- **Effort:** hours + measurement · **Delta:** −400–900 ms in-window · **Risk:** quality — measure
+**Built:** server-side debounced partial handling, embedding-cosine reuse check, tier-matching, and a `stream_response(prefetched=...)` path in `conversation/engine.py` that skips its own `retrieve()` call on a hit. Verified end-to-end against the live server (real WebSocket client, real retrieval, real embeddings) — not simulated in isolation.
+
+**Two real bugs found while measuring, not while writing:**
+1. `classify_tier()` force-classifies any query ≤8 words as REFLEX *before* it checks explanatory intent (`inference/router.py:186`) — a short partial reliably gets a different tier than the eventual longer query. The original ≥4-word firing threshold guaranteed a tier mismatch on every short-to-medium query. Raised to ≥9 words (clears that boundary) on both client and server.
+2. The original design cancelled and restarted the in-flight prefetch task every time a new partial arrived. Since retrieval takes ~6s median (step 00) and partials can arrive faster than that near the end of typing, the prefetch was perpetually restarted and never got a chance to finish. Now only starts a new prefetch if none is already running.
+
+**Measured hit-rate (the actual gate) after both fixes:** ran a WebSocket client that types real queries character-by-character with a genuine cancel/reset debounce timer (mirrors the client JS) and realistic mid-sentence pauses, then measures whether the real query got `prefetch_hit: true`.
+- **8 realistic 9-14 word queries (the kind actually asked in step 00's baseline): 0/8 = 0% hit rate.**
+- **1 deliberately long 40-word query: 1/1 = 100% hit rate**, confirming the mechanism itself works correctly once given enough lead time.
+
+**Root cause is not a bug, it's arithmetic:** retrieval's ~6s median latency (step 00) exceeds the typing time remaining after the earliest tier-safe firing point (9 words) for any query under roughly 30 words — and the vast majority of real chat queries are shorter than that. The debounce/threshold tuning the gate calls for **can't fix this**: lowering the similarity threshold doesn't help when the bottleneck is that the prefetch simply isn't *finished* yet, not that it's a poor semantic match. The only real lever is retrieval latency itself — which is exactly what steps 01/01b/04 already attack, and exactly the "revised mental model" step 00 flagged (retrieval's 6.1s dominates everything else in this pipeline).
+
+**Disposition:** shipped as-is — it's strictly non-negative (adds a background retrieval call keyed off text that's discarded on a miss, degrades to the exact original behavior) and it *will* help the minority of long, deliberative queries today, with the payoff widening automatically as retrieval gets faster from other steps in this plan. `meta["prefetch_hit"]` is recorded in session logs going forward, so the real hit-rate under actual usage (not 8 synthetic queries) is observable without more instrumentation work. Not claiming this as a TTFT win for typical queries — that would require retrieval itself to get meaningfully faster first.
+
+#### 04 · Demote HyDE to DEEP_RESEARCH — ✅ DONE (2026-08-12)
+Removed from `_cognition_retrieve`. Measured before/after on this corpus — RAGSmith says domain-dependent, so this is a measurement for *this* KB, not a general verdict.
+- **Effort:** hours + measurement · **Delta:** −400–900 ms in-window (estimate) → **measured ~150-300ms, within run-to-run noise** · **Risk:** quality — measured, no regression found
+
+**No formal recall@k** — no labeled relevance judgments exist for this corpus (matches Appendix A: the ablation harness exists but has never produced results). Used step 00's baseline queries as a before/after proxy instead: same `final_hits=12` on every query, CRAG scores in the same 0.47–0.61 band before and after, same chunk-count pattern. Quality unchanged on this sample. Latency effect was smaller than the plan's estimate — mostly because HyDE was already contributing **0 hits** on every COGNITION test query in step 00's baseline (Cerebras 429 rate limits under load), so removing it mostly removes a call that was already failing, not a call that was succeeding slowly. `hyde_hits` stays in the diagnostics dict, hardcoded to 0, so nothing downstream that reads that key breaks. HyDE is untouched for DEEP_RESEARCH, where the larger latency budget can absorb it.
 
 #### 05 · Warm local reflex model
 A 3–4 B MLX model resident with system-prompt KV cache precomputed. Never cold-starts, never touches the network — the floor stops being network RTT. **Resolve the 16 GB / 24 GB question first**, and consider replacing Phi-4-4bit with something genuinely small.
