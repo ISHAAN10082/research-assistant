@@ -568,7 +568,7 @@ async def _agentic_reretrieval(
     This handles multi-hop questions like "How does X relate to Y and what are
     the implications for Z?" that a single dense search often misses.
     """
-    from fusion import rrf_merge
+    from retrieval.fusion import rrf_merge
     from inference.router import Router
 
     log.info("Agentic re-retrieval triggered (crag=%.3f, n_chunks=%d)",

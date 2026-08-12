@@ -81,14 +81,19 @@ def _load_personas():
         )
         return GRAND_PERSONAS, DOMAIN_ROSTERS, BRIDGE_NODES, get_persona, build_system_prompt, detect_relevant_personas
     except ImportError:
-        logger.warning("grand_personas not found — using stub")
-        return {}, {}, {}, lambda x: None, lambda x, **kw: "", lambda x, **kw: []
+        # Personas are core, not an enhancement: a stub here means every
+        # persona lookup silently returns empty/no-op, and the "pantheon"
+        # simulates against blank system prompts — plausible-sounding
+        # garbage, not a degraded mode. Fail loud instead of stubbing.
+        logger.error("grand_personas failed to import — PantheonV2 cannot run without it", exc_info=True)
+        raise
 
 def _load_temporal():
     try:
         from agents.temporal_constraints import TemporalConstraintEngine
         return TemporalConstraintEngine()
     except ImportError:
+        logger.error("temporal_constraints failed to import — temporal enforcement disabled", exc_info=True)
         return None
 
 def _load_graph():
@@ -96,6 +101,7 @@ def _load_graph():
         from agents.relational_graph import get_graph
         return get_graph()
     except ImportError:
+        logger.error("relational_graph failed to import — rivalry/mentor context disabled", exc_info=True)
         return None
 
 def _load_drift():
@@ -103,6 +109,7 @@ def _load_drift():
         from agents.drift_corrector import DriftCorrector
         return DriftCorrector()
     except ImportError:
+        logger.error("drift_corrector failed to import — persona drift correction disabled", exc_info=True)
         return None
 
 def _load_strategy():
@@ -110,6 +117,7 @@ def _load_strategy():
         from agents.strategy_engine import AncientWisdomStrategyEngine
         return AncientWisdomStrategyEngine()
     except ImportError:
+        logger.error("strategy_engine failed to import — strategy layer disabled", exc_info=True)
         return None
 
 

@@ -47,8 +47,10 @@ class CacheEntry:
 
 class SemanticCache:
     """
-    Semantic deduplication cache.
-    Caches responses based on semantic similarity, not exact match.
+    Response cache keyed by exact match (SHA-256 of lowercased/stripped
+    prompt + provider + model) — despite the name, this is NOT a semantic
+    similarity lookup. Real embedding-similarity matching is step 06 of
+    docs/REFACTOR_PLAN.md; until then, rephrasings will not hit the cache.
     """
 
     def __init__(self, max_entries: int = 1000, default_ttl: int = 3600):

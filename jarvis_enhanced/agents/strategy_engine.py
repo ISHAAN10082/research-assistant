@@ -717,6 +717,18 @@ class AncientWisdomStrategyEngine:
             confidence=0.75
         )
 
+    async def analyze_async(self, challenge: str, stream_callback=None) -> str:
+        """
+        Convenience entry point for callers that want formatted text rather
+        than a StrategyMatrix. Composes generate_strategy_matrix +
+        format_for_display; streams the result via stream_callback if given.
+        """
+        matrix = await self.generate_strategy_matrix(challenge)
+        output = self.format_for_display(matrix)
+        if stream_callback:
+            stream_callback(output)
+        return output
+
     async def generate_strategy_matrix(self, challenge: str) -> StrategyMatrix:
         """
         Main entry point. Runs all relevant frameworks against the challenge.
