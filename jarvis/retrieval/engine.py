@@ -27,7 +27,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 from config import (
     TAVILY_API_KEY, SEARXNG_URL, EXA_API_KEY, NEWSAPI_KEY,
-    DENSE_TOP_N, SPARSE_TOP_N, RERANK_OUTPUT_N,
+    DENSE_TOP_N, SPARSE_TOP_N, RERANK_OUTPUT_N, RERANK_INPUT_N,
 )
 from inference.router import QueryTier
 from retrieval.dense             import dense_search, embed as dense_embed
@@ -52,6 +52,15 @@ _CRAG_DISCARD_THRESHOLD = 0.15
 # query decomposition and a second retrieval pass.
 _AGENTIC_RETRY_CRAG_THRESHOLD = 0.18
 _AGENTIC_RETRY_MIN_CHUNKS     = 4
+
+# ── COGNITION-tier rerank depth override ────────────────────────────────────
+# Deliberately below config.RERANK_INPUT_N (50, used by DEEP_RESEARCH below
+# and by the agentic-retry rerank() default) — step 00 measured rerank at
+# ~450-500ms for 15 candidates; scaling to 50 would eat a large slice of
+# COGNITION's 3.0s retrieval budget. Raising this is a real quality/latency
+# tradeoff, not a bug — tracked in docs/REFACTOR_PLAN.md §7, not applied here
+# without recall@k measurement to justify the added latency.
+_COGNITION_RERANK_INPUT_N = 15
 
 log = logging.getLogger(__name__)
 
@@ -195,10 +204,10 @@ async def _cognition_retrieve(query: str, top_k: int, diagnostics: dict | None =
 
     merged = adaptive_rrf_merge(query, named_lists, top_n=100, boosts=boosts)
 
-    # ── Rerank (COGNITION: score top-15 only to stay within latency budget) ─
+    # ── Rerank (COGNITION: reduced depth to stay within latency budget) ────
     _loop = asyncio.get_event_loop()
     final = await _loop.run_in_executor(
-        None, lambda: rerank(query, merged, top_k=top_k, input_n=15)
+        None, lambda: rerank(query, merged, top_k=top_k, input_n=_COGNITION_RERANK_INPUT_N)
     )
     log.debug("Cognition: %d chunks after rerank (external=%d, s2=%d, crag=%.2f)",
               len(final), len(external_results), len(s2_results), crag_score)
@@ -330,7 +339,7 @@ async def _deep_retrieve(query: str, top_k: int, diagnostics: dict | None = None
     merged = adaptive_rrf_merge(query, named_lists, top_n=150, boosts=boosts)
 
     # ── Rerank with deep budget (50 candidates → top_k) ───────────────────────
-    final = rerank(query, merged, top_k=top_k, input_n=50)
+    final = rerank(query, merged, top_k=top_k, input_n=RERANK_INPUT_N)
     log.info(
         "Deep: %d final | local=%d exa=%d ext=%d web=%d tavily=%d news=%d | CRAG=%.2f",
         len(final), len(local_chunks), len(exa_results), len(external_results),

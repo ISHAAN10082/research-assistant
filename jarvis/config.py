@@ -117,13 +117,19 @@ MODELS = {
     "gemini_pro":         "gemini-2.5-flash",        # 5 RPM, 20 RPD — use sparingly
     "gemini_flash_lite":  "gemini-3.1-flash-lite",   # 15 RPM — primary workhorse
     # ── Gemma 4 via Gemini API (same key) ───────────────────────────────────
-    # Gemma 3 models (gemma-3-*-it) were retired June 2025.
-    # gemma-4-26b-a4b-it  = MoE, ~4B active params, very fast, 30 RPM
-    # gemma-4-31b-it      = dense 31B, best quality, 30 RPM
-    "gemma3_1b":          "gemma-4-26b-a4b-it",   # was gemma-3-1b  (fast reflex)
-    "gemma3_4b":          "gemma-4-26b-a4b-it",   # was gemma-3-4b  (fast)
-    "gemma3_12b":         "gemma-4-26b-a4b-it",   # was gemma-3-12b (general)
-    "gemma3_27b":         "gemma-4-31b-it",        # was gemma-3-27b (best quality)
+    # Gemma 3's four-tier lineup (1b/4b/12b/27b, genuinely different sizes)
+    # was retired June 2025. Gemma 4 ships only two real sizes upstream, so
+    # gemma3_1b/4b/12b below are INTENTIONALLY the same model, not a bug —
+    # there is no upstream model to give them distinct speed/quality. They
+    # exist as call-site-compatible aliases for the dozens of places across
+    # agents/, council/, etc. that pick between them expecting a 4-way speed
+    # dial; that dial is currently a 2-way one (this tier vs. gemma3_27b).
+    # If you're calling one of these three expecting it to be faster or
+    # cheaper than the others, it isn't — they're the same request.
+    "gemma3_1b":          "gemma-4-26b-a4b-it",   # MoE, ~4B active params, very fast, 30 RPM
+    "gemma3_4b":          "gemma-4-26b-a4b-it",   # identical to gemma3_1b — see note above
+    "gemma3_12b":         "gemma-4-26b-a4b-it",   # identical to gemma3_1b — see note above
+    "gemma3_27b":         "gemma-4-31b-it",        # dense 31B, best quality, 30 RPM — the only real second tier
     # ── Offline ─────────────────────────────────────────────────────────────
     "offline_qwen":       "qwen2.5:1.5b",
 }

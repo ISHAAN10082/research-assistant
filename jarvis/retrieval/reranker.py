@@ -18,7 +18,18 @@ log = logging.getLogger(__name__)
 # BAAI bge-reranker-v2-m3: excellent multilingual cross-encoder, compatible with transformers 5.x
 # Jina v2 is excluded — it requires create_position_ids_from_input_ids which was removed in
 # transformers 5.x (DeprecationError). BAAI is equally accurate and fully stable.
-_PRIMARY_MODEL  = "BAAI/bge-reranker-v2-m3"
+#
+# RERANK_MODEL_OVERRIDE candidates tested here, rejected:
+#   jinaai/jina-reranker-v3 (REFACTOR_PLAN.md step 02b) — fails two ways: (1) sentence-
+#   transformers' CrossEncoder loads it with a load report showing `score.weight` MISSING
+#   (randomly initialized — it would score every candidate on an untrained head, not real
+#   rankings) and `projector.*.weight` UNEXPECTED; (2) model.predict() then raises
+#   "Cannot handle batch sizes > 1 if no padding token is defined." It's also a *listwise*
+#   reranker (scores up to 64 docs in one shot) — architecturally incompatible with the
+#   pairwise model.predict([(query, doc), ...]) pattern rerank() uses below regardless of
+#   the loading issues. Not a drop-in; would need a different reranker interface, not just
+#   a model-string swap. Took 107s just to load standalone besides.
+_PRIMARY_MODEL  = RERANKER_MODEL  # config.py already resolves the RERANKER_MODEL env var
 
 
 @lru_cache(maxsize=1)
