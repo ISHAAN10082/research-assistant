@@ -251,11 +251,15 @@ Replace per-request `aiohttp.ClientSession()` with one shared session, using `TC
 **Verified:** diffed against the pre-change version to separate real regressions from pre-existing/flaky external-API behavior — `fetch_opencitations_citing` returns 0 both before and after (its URL 404s against the current OpenCitations API, unrelated to this change); `fetch_jina_search` returns 0 both before and after (needs `JINA_API_KEY`, unset); `fetch_sec_edgar` briefly showed 0 post-change but reproduced the same 0 on a bare retry against SEC's live endpoint — transient rate-limiting from repeated test calls, not a regression (confirmed by re-running seconds later: 2/1 results). Full retrieval pipeline re-run 5x post-change: identical hit counts to pre-change (50/50/20), no crashes.
 - **Effort:** half–1 day · **Delta:** removes a TLS handshake per source, inside the retrieval budget · **Risk:** low
 
-#### 02 · Fix the cold-start race
+#### 02 · Fix the cold-start race — ✅ DONE (2026-08-12)
 **Warm-up already exists.** `_start_model_warmup()` (`main.py:70–106`) runs at startup (invoked `:217`) in a daemon thread and pre-loads LightRAG (`:85–87`). The 18 s gate at `engine.py:807` exists because that thread **races the first query.** So:
-- Replace the 18 s block with a ~500 ms check that degrades to sparse-only rather than stalling.
-- Mind the escape hatches: `--no-warmup` and `JARVIS_SKIP_WARMUP` (`main.py:215`) make the gate fire far more often.
+- Replace the 18 s block with a ~500 ms check that degrades to sparse-only rather than stalling. — **Done.** `engine.py`'s gate now waits at most 0.5s.
+- Mind the escape hatches: `--no-warmup` and `JARVIS_SKIP_WARMUP` (`main.py:215`) make the gate fire far more often. — **Caught a real regression here**, see below.
 - **Effort:** 1 hour · **Delta:** −18 s worst case · **Risk:** low
+
+**Implementation:** shrinking the wait alone isn't the fix — after 0.5s, the code still calls `retrieve()`, which calls `dense_search()`, which would just block on the model-load lock added in step 01 anyway, silently reintroducing the stall one level down. The actual degrade-to-sparse-only mechanism lives in `retrieval/dense.py::dense_search()`: it now checks `embed_model_ready` at the top and returns `[]` instantly if the model isn't loaded, instead of blocking. Everything downstream (RRF merge in `retrieve()`, the memory-recall fallback) already tolerates an empty dense result and falls back to sparse/external/memory sources — so this one check is sufficient to make the whole pipeline degrade gracefully, not just the gate.
+
+**⚠️ Regression caught before landing:** the first version of this fix made degradation *permanent* under `--no-warmup`/`JARVIS_SKIP_WARMUP` — with no warmup thread, nothing else ever calls `get_embed_model()`, so `embed_model_ready` would simply never be set and dense retrieval would stay disabled for the entire process lifetime, silently. Fixed by having `dense_search()` itself trigger a one-time background load (`_trigger_background_load()`) the first time it finds the model not ready, regardless of whether startup warmup ran. Verified directly: with `embed_model_ready` never pre-set (simulating `--no-warmup`), a cold call returns `[]` in 0.27ms and triggers the background load; polling shows the model becomes ready ~20s later on its own, and the next call returns real hits (5/5) — confirms the escape hatches self-heal instead of permanently breaking retrieval, which is what this plan's own warning was flagging as the risk.
 
 #### 02b · Fix keys, aliases, and swap models ← *expanded, see §4b*
 Mostly env-var edits, no code:

@@ -30,6 +30,24 @@ log = logging.getLogger(__name__)
 # rather than time out with 0 chunks.
 embed_model_ready = threading.Event()
 
+# dense_search() degrades to [] instead of blocking when the model isn't
+# ready yet (see below) — but something still has to actually load it. Normally
+# that's main.py's startup warmup thread; this guarantees it happens even if
+# warmup was skipped (--no-warmup / JARVIS_SKIP_WARMUP), so degradation is
+# temporary rather than permanent.
+_bg_load_triggered = threading.Event()
+
+
+def _trigger_background_load() -> None:
+    # Two threads can race past this check and both spawn a loader thread —
+    # harmless: get_embed_model() is itself lock-protected against duplicate
+    # construction, so the loser just blocks briefly and returns the same
+    # cached instance.
+    if _bg_load_triggered.is_set():
+        return
+    _bg_load_triggered.set()
+    threading.Thread(target=get_embed_model, daemon=True, name="embed-model-lazy-load").start()
+
 # ─── Embedding model (singleton) ──────────────────────────────────────────────
 # Plain lru_cache calls the wrapped function *outside* its lock on a cache
 # miss, so two threads racing the first call (now possible since retrieval's
@@ -334,6 +352,16 @@ def dense_search(
 
     Returns list of dicts with keys: id, text, metadata, score
     """
+    # Degrade instantly instead of blocking on get_embed_model()'s load lock —
+    # callers on the interactive path (retrieve(), memory recall) already
+    # fall back to sparse/external/memory results when dense comes back
+    # empty; better to skip than to stall the whole query on a cold model.
+    # Still kick off loading in the background so this is temporary, not
+    # permanent, even if startup warmup was skipped.
+    if not embed_model_ready.is_set():
+        _trigger_background_load()
+        return []
+
     col   = get_collection(collection_name)
     count = col.count()
     if count == 0:

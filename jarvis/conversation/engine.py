@@ -803,18 +803,22 @@ class ConversationEngine:
             else raw_query
         )
 
-        # ── Warmup gate — wait for embed model if it hasn't loaded yet ───────
-        MODEL_WAIT_S = 18.0
+        # ── Warmup gate — brief check for the embed model, then move on ──────
+        # Was an 18s block racing main.py's warmup thread. dense_search() now
+        # degrades to [] on its own when the model isn't ready (see dense.py),
+        # so there's no need to stall the whole pipeline waiting for it — a
+        # short check just avoids paying a doomed dense_search call while the
+        # model is *this* close to ready, without blocking the 500ms+ cases.
+        MODEL_WAIT_S = 0.5
         try:
             from retrieval.dense import embed_model_ready
             if not embed_model_ready.is_set():
                 await emit_think_step("→", "loading", "initializing retrieval models…")
-                log.info("Waiting for embedding model (up to %.0fs)…", MODEL_WAIT_S)
                 ready = await asyncio.get_event_loop().run_in_executor(
                     None, lambda: embed_model_ready.wait(timeout=MODEL_WAIT_S)
                 )
                 if not ready:
-                    log.warning("Embed model still not ready after %.0fs — proceeding without retrieval", MODEL_WAIT_S)
+                    log.info("Embed model not ready after %.1fs — retrieval degrades to sparse/external only", MODEL_WAIT_S)
         except Exception as _we:
             log.debug("Warmup gate skipped: %s", _we)
 
