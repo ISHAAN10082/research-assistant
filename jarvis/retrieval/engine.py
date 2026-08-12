@@ -110,11 +110,19 @@ def _reflex_retrieve(query: str, top_k: int) -> list[dict]:
 
 async def _cognition_retrieve(query: str, top_k: int, diagnostics: dict | None = None) -> list[dict]:
     """
-    Local retrieval + HyDE + fast external sources (domain-filtered, ≤400ms budget).
+    Local retrieval + fast external sources (domain-filtered, ≤400ms budget).
+
+    HyDE removed (REFACTOR_PLAN.md step 04) — it's a remote LLM call on the
+    critical path to improve a query before calling another LLM, and step 00's
+    baseline measured it contributing 0 hits across every COGNITION test query
+    while also hitting Cerebras 429 rate limits under normal load. Kept for
+    DEEP_RESEARCH (_deep_retrieve below), where the latency budget can absorb
+    it and RAGSmith's finding (HyDE's value is domain-dependent, not universal)
+    still applies — this is measured for this corpus, not a general verdict.
 
     Timeline:
       t=0ms:   local dense + sparse start (synchronous, ~7ms each)
-      t=7ms:   HyDE title generation + external fetch both kick off (parallel)
+      t=7ms:   external fetch kicks off (parallel)
       t=400ms: external fetch window closes (stragglers dropped)
       t=500ms: RRF merge + rerank
     """
@@ -122,16 +130,7 @@ async def _cognition_retrieve(query: str, top_k: int, diagnostics: dict | None =
     router  = get_source_router()
 
     # ── Kick off all parallel work ──────────────────────────────────────────
-    # Step-back off for COGNITION (latency budget); query2doc off for same reason.
-    # HyDE has a hard 3s cap so a slow/hung LLM call never delays the pipeline.
     external_diag: dict = {}
-    hyde_task     = asyncio.create_task(
-        asyncio.wait_for(
-            hyde_expand(query, n_rephrasings=0, use_answer_hyde=True,
-                        use_step_back=False, use_query2doc=False),
-            timeout=3.0,
-        )
-    )
     external_task = asyncio.create_task(
         router.fetch(query, QueryTier.COGNITION, domains, diagnostics=external_diag)
     )
@@ -139,7 +138,7 @@ async def _cognition_retrieve(query: str, top_k: int, diagnostics: dict | None =
     s2_task       = asyncio.create_task(semantic_scholar_search(query, limit=5))
 
     # ── Local retrieval — sync under the hood. Run via executor (not called
-    # bare) so it doesn't hold the event loop and starve the four tasks above
+    # bare) so it doesn't hold the event loop and starve the tasks above
     # of a chance to actually start before this returns. ────────────────────
     _loop = asyncio.get_event_loop()
     kb_dense_task  = _loop.run_in_executor(None, dense_search, KB_COLLECTION, query, DENSE_TOP_N)
@@ -147,26 +146,18 @@ async def _cognition_retrieve(query: str, top_k: int, diagnostics: dict | None =
     mem_dense_task = _loop.run_in_executor(None, dense_search, MEM_COLLECTION, query, 20)
 
     # ── Await everything together ────────────────────────────────────────────
-    (hyde_anchors, external_results, concept_ctx, s2_results,
+    (external_results, concept_ctx, s2_results,
      kb_dense, kb_sparse, mem_dense) = await asyncio.gather(
-        hyde_task, external_task, concept_task, s2_task,
+        external_task, concept_task, s2_task,
         kb_dense_task, kb_sparse_task, mem_dense_task,
         return_exceptions=True,
     )
 
-    hyde_anchors     = hyde_anchors     if not isinstance(hyde_anchors, Exception)     else []
     external_results = external_results if not isinstance(external_results, Exception) else []
     s2_results       = s2_results       if not isinstance(s2_results, Exception)       else []
     kb_dense         = kb_dense         if not isinstance(kb_dense, Exception)         else []
     kb_sparse        = kb_sparse        if not isinstance(kb_sparse, Exception)        else []
     mem_dense        = mem_dense        if not isinstance(mem_dense, Exception)        else []
-
-    # ── HyDE augmentation: embed each anchor and search local KB ────────────
-    # Anchors = [title, hypothetical_answer_paragraph]
-    hyde_chunks = []
-    for anchor in (hyde_anchors or []):
-        if isinstance(anchor, str) and anchor:
-            hyde_chunks.extend(dense_search(KB_COLLECTION, anchor, n_results=10))
 
     # ── Knowledge graph expansion (multi-hop) ───────────────────────────────
     kg_terms = expand_query_with_graph(query, top_n=4)
@@ -183,7 +174,6 @@ async def _cognition_retrieve(query: str, top_k: int, diagnostics: dict | None =
     if kb_dense:        named_lists.append(("kb_dense", kb_dense))
     if kb_sparse:       named_lists.append(("kb_sparse", kb_sparse))
     if mem_dense:       named_lists.append(("memory", mem_dense))
-    if hyde_chunks:     named_lists.append(("hyde", hyde_chunks))
     if kg_chunks:       named_lists.append(("kg", kg_chunks))
     if external_results: named_lists.append(("external", external_results))
     if s2_results:      named_lists.append(("s2", s2_results))
@@ -192,13 +182,13 @@ async def _cognition_retrieve(query: str, top_k: int, diagnostics: dict | None =
     if crag_score < _CRAG_DISCARD_THRESHOLD:
         boosts = {
             "kb_dense": 0.2, "kb_sparse": 0.2, "memory": 0.3,
-            "hyde": 0.3, "kg": 0.3,
+            "kg": 0.3,
             "external": 1.3, "s2": 1.3,
         }
     elif crag_score < _CRAG_BOOST_THRESHOLD:
         boosts = {
             "kb_dense": 0.6, "kb_sparse": 0.6, "memory": 0.7,
-            "hyde": 0.8, "kg": 0.7,
+            "kg": 0.7,
             "external": 1.1, "s2": 1.1,
         }
 
@@ -225,7 +215,7 @@ async def _cognition_retrieve(query: str, top_k: int, diagnostics: dict | None =
             "local_dense_hits": len(kb_dense),
             "local_sparse_hits": len(kb_sparse),
             "memory_hits": len(mem_dense),
-            "hyde_hits": len(hyde_chunks),
+            "hyde_hits": 0,  # HyDE removed from COGNITION, step 04 — see docstring above
             "graph_hits": len(kg_chunks),
             "external_hits": len(external_results),
             "semantic_scholar_hits": len(s2_results),
