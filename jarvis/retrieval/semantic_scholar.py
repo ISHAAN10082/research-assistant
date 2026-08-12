@@ -26,6 +26,7 @@ from typing import Optional
 import aiohttp
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
+from retrieval.http_pool import pooled_session
 
 log = logging.getLogger(__name__)
 
@@ -73,11 +74,12 @@ async def search_papers(
         headers["x-api-key"] = S2_APIKEY
 
     try:
-        async with aiohttp.ClientSession(timeout=_TIMEOUT) as session:
+        async with pooled_session() as session:
             async with session.get(
                 f"{S2_BASE}/paper/search",
                 params=params,
                 headers=headers,
+                timeout=_TIMEOUT,
             ) as resp:
                 if resp.status != 200:
                     if resp.status == 429:
@@ -174,12 +176,13 @@ async def get_paper_recommendations(
     headers = {"x-api-key": S2_APIKEY} if S2_APIKEY else {}
 
     try:
-        async with aiohttp.ClientSession(timeout=_TIMEOUT) as session:
+        async with pooled_session() as session:
             async with session.post(
                 f"{S2_BASE}/recommendations/v1/papers/",
                 json=payload,
                 headers=headers,
                 params={"fields": _FIELDS, "limit": limit},
+                timeout=_TIMEOUT,
             ) as resp:
                 if resp.status != 200:
                     return []

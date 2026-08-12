@@ -26,6 +26,7 @@ import aiohttp
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
 from config import JARVIS_DIR
+from retrieval.http_pool import pooled_session
 
 log = logging.getLogger(__name__)
 
@@ -111,7 +112,7 @@ def _query_overlap_score(query: str, text: str) -> float:
 
 async def fetch_semantic_scholar(query: str, limit: int = 8, **_) -> list[dict]:
     try:
-        async with aiohttp.ClientSession() as s:
+        async with pooled_session() as s:
             async with s.get(
                 "https://api.semanticscholar.org/graph/v1/paper/search",
                 params={
@@ -142,7 +143,7 @@ async def fetch_semantic_scholar(query: str, limit: int = 8, **_) -> list[dict]:
 
 async def fetch_openalex(query: str, limit: int = 8, **_) -> list[dict]:
     try:
-        async with aiohttp.ClientSession() as s:
+        async with pooled_session() as s:
             async with s.get(
                 "https://api.openalex.org/works",
                 params={
@@ -175,7 +176,7 @@ async def fetch_core(query: str, limit: int = 8, **_) -> list[dict]:
     if not api_key:
         return []
     try:
-        async with aiohttp.ClientSession() as s:
+        async with pooled_session() as s:
             async with s.get(
                 "https://api.core.ac.uk/v3/search/works",
                 params={"q": query, "limit": limit, "fulltext": "false"},
@@ -200,7 +201,7 @@ async def fetch_core(query: str, limit: int = 8, **_) -> list[dict]:
 async def fetch_arxiv(query: str, limit: int = 8, **_) -> list[dict]:
     """arXiv Atom API search."""
     try:
-        async with aiohttp.ClientSession() as s:
+        async with pooled_session() as s:
             async with s.get(
                 "https://export.arxiv.org/api/query",
                 params={
@@ -245,7 +246,7 @@ async def fetch_arxiv(query: str, limit: int = 8, **_) -> list[dict]:
 async def fetch_crossref(query: str, limit: int = 8, **_) -> list[dict]:
     """Crossref bibliographic search."""
     try:
-        async with aiohttp.ClientSession() as s:
+        async with pooled_session() as s:
             async with s.get(
                 "https://api.crossref.org/works",
                 params={
@@ -299,7 +300,7 @@ async def fetch_biorxiv(query: str, limit: int = 8, **_) -> list[dict]:
         date_from = (datetime.now() - timedelta(days=90)).strftime("%Y-%m-%d")
         date_to   = datetime.now().strftime("%Y-%m-%d")
         for server in ["biorxiv", "medrxiv"]:
-            async with aiohttp.ClientSession() as s:
+            async with pooled_session() as s:
                 async with s.get(
                     f"https://api.biorxiv.org/details/{server}/{date_from}/{date_to}/0/json",
                     timeout=_timeout(600),
@@ -331,7 +332,7 @@ async def fetch_biorxiv(query: str, limit: int = 8, **_) -> list[dict]:
 
 async def fetch_europe_pmc(query: str, limit: int = 8, **_) -> list[dict]:
     try:
-        async with aiohttp.ClientSession() as s:
+        async with pooled_session() as s:
             async with s.get(
                 "https://www.ebi.ac.uk/europepmc/webservices/rest/search",
                 params={
@@ -368,7 +369,7 @@ async def fetch_icite(query: str, pmids: list[str] | None = None, **_) -> list[d
     if not pmids:
         return []
     try:
-        async with aiohttp.ClientSession() as s:
+        async with pooled_session() as s:
             async with s.get(
                 "https://icite.od.nih.gov/api/pubs",
                 params={"pmids": ",".join(pmids[:20])},
@@ -396,7 +397,7 @@ async def fetch_icite(query: str, pmids: list[str] | None = None, **_) -> list[d
 async def _pubmed_search(query: str, max_results: int = 10) -> list[str]:
     """Search PubMed, return list of PMIDs."""
     try:
-        async with aiohttp.ClientSession() as s:
+        async with pooled_session() as s:
             async with s.get(
                 "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi",
                 params={
@@ -413,7 +414,7 @@ async def _pubmed_search(query: str, max_results: int = 10) -> list[str]:
 
 async def fetch_doaj(query: str, limit: int = 8, **_) -> list[dict]:
     try:
-        async with aiohttp.ClientSession() as s:
+        async with pooled_session() as s:
             async with s.get(
                 "https://doaj.org/api/search/articles/" + query.replace(" ", "%20"),
                 params={"pageSize": limit},
@@ -446,7 +447,7 @@ async def fetch_doaj(query: str, limit: int = 8, **_) -> list[dict]:
 
 async def fetch_papers_with_code(query: str, limit: int = 8, **_) -> list[dict]:
     try:
-        async with aiohttp.ClientSession() as s:
+        async with pooled_session() as s:
             async with s.get(
                 "https://paperswithcode.com/api/v1/papers/",
                 params={"q": query, "items_per_page": limit},
@@ -473,7 +474,7 @@ async def fetch_github(query: str, limit: int = 6, **_) -> list[dict]:
     if token:
         headers["Authorization"] = f"Bearer {token}"
     try:
-        async with aiohttp.ClientSession() as s:
+        async with pooled_session() as s:
             async with s.get(
                 "https://api.github.com/search/repositories",
                 params={"q": f"{query} language:python", "sort": "stars",
@@ -501,7 +502,7 @@ async def fetch_github(query: str, limit: int = 6, **_) -> list[dict]:
 
 async def fetch_huggingface(query: str, limit: int = 5, **_) -> list[dict]:
     try:
-        async with aiohttp.ClientSession() as s:
+        async with pooled_session() as s:
             async with s.get(
                 "https://huggingface.co/api/datasets",
                 params={
@@ -533,7 +534,7 @@ async def fetch_huggingface(query: str, limit: int = 5, **_) -> list[dict]:
 async def fetch_software_heritage(query: str, limit: int = 5, **_) -> list[dict]:
     """Search archived code origins in Software Heritage."""
     try:
-        async with aiohttp.ClientSession() as s:
+        async with pooled_session() as s:
             async with s.get(
                 "https://archive.softwareheritage.org/api/1/origin/search/" + quote(query) + "/",
                 params={"limit": limit},
@@ -559,7 +560,7 @@ async def fetch_software_heritage(query: str, limit: int = 5, **_) -> list[dict]
 
 async def fetch_pypi(query: str, limit: int = 5, **_) -> list[dict]:
     try:
-        async with aiohttp.ClientSession() as s:
+        async with pooled_session() as s:
             async with s.get(
                 f"https://pypi.org/search/",
                 params={"q": query, "o": "", "c": ""},
@@ -575,7 +576,7 @@ async def fetch_pypi(query: str, limit: int = 5, **_) -> list[dict]:
         results = []
         for pkg_path in packages:
             pkg_name = pkg_path.strip("/").split("/")[-1]
-            async with aiohttp.ClientSession() as s:
+            async with pooled_session() as s:
                 async with s.get(
                     f"https://pypi.org/pypi/{pkg_name}/json",
                     timeout=_timeout(300),
@@ -603,7 +604,7 @@ async def fetch_pypi(query: str, limit: int = 5, **_) -> list[dict]:
 
 async def fetch_oeis(query: str, limit: int = 5, **_) -> list[dict]:
     try:
-        async with aiohttp.ClientSession() as s:
+        async with pooled_session() as s:
             async with s.get(
                 "https://oeis.org/search",
                 params={"q": query, "fmt": "json", "n": limit},
@@ -632,7 +633,7 @@ async def fetch_wolfram(query: str, **_) -> list[dict]:
     if not app_id:
         return []
     try:
-        async with aiohttp.ClientSession() as s:
+        async with pooled_session() as s:
             async with s.get(
                 "https://api.wolframalpha.com/v2/query",
                 params={
@@ -665,7 +666,7 @@ async def fetch_wolfram(query: str, **_) -> list[dict]:
 
 async def fetch_zbmath(query: str, limit: int = 5, **_) -> list[dict]:
     try:
-        async with aiohttp.ClientSession() as s:
+        async with pooled_session() as s:
             async with s.get(
                 "https://api.zbmath.org/v1/document/_search",
                 params={"q": query, "limit": limit},
@@ -693,7 +694,7 @@ async def fetch_zbmath(query: str, limit: int = 5, **_) -> list[dict]:
 
 async def fetch_zenodo(query: str, limit: int = 6, **_) -> list[dict]:
     try:
-        async with aiohttp.ClientSession() as s:
+        async with pooled_session() as s:
             async with s.get(
                 "https://zenodo.org/api/records",
                 params={"q": query, "sort": "mostrecent",
@@ -725,7 +726,7 @@ async def fetch_zenodo(query: str, limit: int = 6, **_) -> list[dict]:
 async def fetch_pubchem(query: str, limit: int = 5, **_) -> list[dict]:
     try:
         # First: name → CID
-        async with aiohttp.ClientSession() as s:
+        async with pooled_session() as s:
             async with s.get(
                 f"https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name/{query}/JSON",
                 timeout=_timeout(500),
@@ -762,7 +763,7 @@ async def fetch_ncbi(query: str, db: str = "pubmed", limit: int = 6, **_) -> lis
         pmids = await _pubmed_search(query, max_results=limit)
         if not pmids:
             return []
-        async with aiohttp.ClientSession() as s:
+        async with pooled_session() as s:
             async with s.get(
                 "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi",
                 params={"db": db, "id": ",".join(pmids), "retmode": "json"},
@@ -797,7 +798,7 @@ async def fetch_conceptnet(query: str, limit: int = 15, **_) -> list[dict]:
     """
     node = "/c/en/" + query.lower().replace(" ", "_").split("?")[0][:60]
     try:
-        async with aiohttp.ClientSession() as s:
+        async with pooled_session() as s:
             async with s.get(
                 f"https://api.conceptnet.io{node}",
                 params={"limit": limit},
@@ -840,7 +841,7 @@ async def fetch_dbpedia(query: str, limit: int = 5, **_) -> list[dict]:
     }} LIMIT {limit}
     """
     try:
-        async with aiohttp.ClientSession() as s:
+        async with pooled_session() as s:
             async with s.get(
                 "https://dbpedia.org/sparql",
                 params={"query": sparql, "format": "application/json"},
@@ -872,7 +873,7 @@ async def fetch_fred(query: str, limit: int = 5, **_) -> list[dict]:
     if not api_key:
         return []
     try:
-        async with aiohttp.ClientSession() as s:
+        async with pooled_session() as s:
             async with s.get(
                 "https://api.stlouisfed.org/fred/series/search",
                 params={
@@ -902,7 +903,7 @@ async def fetch_fred(query: str, limit: int = 5, **_) -> list[dict]:
 
 async def fetch_world_bank(query: str, limit: int = 5, **_) -> list[dict]:
     try:
-        async with aiohttp.ClientSession() as s:
+        async with pooled_session() as s:
             async with s.get(
                 "https://api.worldbank.org/v2/indicator",
                 params={
@@ -915,7 +916,7 @@ async def fetch_world_bank(query: str, limit: int = 5, **_) -> list[dict]:
             ) as r:
                 data = await r.json()
         # Fallback: search indicator descriptions
-        async with aiohttp.ClientSession() as s:
+        async with pooled_session() as s:
             async with s.get(
                 f"https://search.worldbank.org/api/v2/wds",
                 params={
@@ -944,10 +945,7 @@ async def fetch_nasa_ads(query: str, limit: int = 8, **_) -> list[dict]:
     if not api_key:
         return []
     try:
-        async with aiohttp.ClientSession(headers={
-            "Authorization": f"Bearer {api_key}",
-            "User-Agent": "Jarvis/1.0 (research assistant)",
-        }) as s:
+        async with pooled_session() as s:
             async with s.get(
                 "https://api.adsabs.harvard.edu/v1/search/query",
                 params={
@@ -955,6 +953,10 @@ async def fetch_nasa_ads(query: str, limit: int = 8, **_) -> list[dict]:
                     "rows": limit,
                     "fl": "bibcode,title,abstract,year,author,citation_count",
                     "sort": "score desc",
+                },
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "User-Agent": "Jarvis/1.0 (research assistant)",
                 },
                 timeout=_timeout(700),
             ) as r:
@@ -994,9 +996,10 @@ async def fetch_sec_edgar(query: str, limit: int = 5, **_) -> list[dict]:
     if not q:
         return []
     try:
-        async with aiohttp.ClientSession(headers=_sec_headers()) as s:
+        async with pooled_session() as s:
             async with s.get(
                 "https://www.sec.gov/files/company_tickers.json",
+                headers=_sec_headers(),
                 timeout=_timeout(1200),
             ) as r:
                 companies = await r.json(content_type=None)
@@ -1025,6 +1028,7 @@ async def fetch_sec_edgar(query: str, limit: int = 5, **_) -> list[dict]:
                 cik_padded = f"{cik:010d}"
                 async with s.get(
                     f"https://data.sec.gov/submissions/CIK{cik_padded}.json",
+                    headers=_sec_headers(),
                     timeout=_timeout(1200),
                 ) as r:
                     submission = await r.json(content_type=None)
@@ -1075,7 +1079,7 @@ async def fetch_wikipedia(query: str, limit: int = 3, **_) -> list[dict]:
     try:
         results = []
         # Search first
-        async with aiohttp.ClientSession() as s:
+        async with pooled_session() as s:
             async with s.get(
                 "https://en.wikipedia.org/api/rest_v1/page/summary/" +
                 query.replace(" ", "_")[:100],
@@ -1091,7 +1095,7 @@ async def fetch_wikipedia(query: str, limit: int = 3, **_) -> list[dict]:
                     ))
         if not results:
             # Fallback: search API
-            async with aiohttp.ClientSession() as s:
+            async with pooled_session() as s:
                 async with s.get(
                     "https://en.wikipedia.org/w/api.php",
                     params={"action": "query", "list": "search", "srsearch": query,
@@ -1118,7 +1122,7 @@ async def fetch_newsapi(query: str, limit: int = 5, **_) -> list[dict]:
     if not api_key:
         return []
     try:
-        async with aiohttp.ClientSession() as s:
+        async with pooled_session() as s:
             async with s.get(
                 "https://newsapi.org/v2/everything",
                 params={
@@ -1148,7 +1152,7 @@ async def fetch_newsapi(query: str, limit: int = 5, **_) -> list[dict]:
 async def fetch_gdelt(query: str, limit: int = 8, **_) -> list[dict]:
     """GDELT Doc 2.0 search for recent news/event coverage."""
     try:
-        async with aiohttp.ClientSession() as s:
+        async with pooled_session() as s:
             async with s.get(
                 "https://api.gdeltproject.org/api/v2/doc/doc",
                 params={
@@ -1183,7 +1187,7 @@ async def fetch_gdelt(query: str, limit: int = 8, **_) -> list[dict]:
 
 async def fetch_uspto(query: str, limit: int = 5, **_) -> list[dict]:
     try:
-        async with aiohttp.ClientSession() as s:
+        async with pooled_session() as s:
             async with s.get(
                 "https://developer.uspto.gov/ibd-api/v1/application/publications",
                 params={
@@ -1212,7 +1216,7 @@ async def fetch_uspto(query: str, limit: int = 5, **_) -> list[dict]:
 
 async def fetch_courtlistener(query: str, limit: int = 5, **_) -> list[dict]:
     try:
-        async with aiohttp.ClientSession() as s:
+        async with pooled_session() as s:
             async with s.get(
                 "https://www.courtlistener.com/api/rest/v3/search/",
                 params={
@@ -1271,7 +1275,7 @@ async def fetch_wayback_cdx(query: str, limit: int = 5, **_) -> list[dict]:
     if not pattern:
         return []
     try:
-        async with aiohttp.ClientSession() as s:
+        async with pooled_session() as s:
             async with s.get(
                 "https://web.archive.org/cdx/search/cdx",
                 params={
@@ -1393,7 +1397,7 @@ async def ingest_pwc_bulk(query: str = "", **_) -> list[dict]:
     """
     try:
         # PWC provides a bulk JSON — we fetch metadata (not full text)
-        async with aiohttp.ClientSession() as s:
+        async with pooled_session() as s:
             async with s.get(
                 "https://paperswithcode.com/api/v1/papers/",
                 params={"items_per_page": 50, "ordering": "-published"},
@@ -1437,7 +1441,7 @@ def _reconstruct_abstract(inverted_index: dict) -> str:
 # ── Hacker News (Algolia API — free, no key) ──────────────────────────────────
 async def fetch_hacker_news(query: str, **_) -> list[dict]:
     try:
-        async with aiohttp.ClientSession() as s:
+        async with pooled_session() as s:
             async with s.get(
                 "https://hn.algolia.com/api/v1/search",
                 params={"query": query, "tags": "story", "hitsPerPage": 10},
@@ -1462,7 +1466,7 @@ async def fetch_hacker_news(query: str, **_) -> list[dict]:
 async def fetch_wikidata(query: str, **_) -> list[dict]:
     """Search Wikidata entities using the full-text search API."""
     try:
-        async with aiohttp.ClientSession() as s:
+        async with pooled_session() as s:
             async with s.get(
                 "https://www.wikidata.org/w/api.php",
                 params={"action": "wbsearchentities", "search": query,
@@ -1488,7 +1492,7 @@ async def fetch_wikidata(query: str, **_) -> list[dict]:
 # ── Stack Overflow (Stack Exchange API — free, no key needed) ─────────────────
 async def fetch_stack_overflow(query: str, **_) -> list[dict]:
     try:
-        async with aiohttp.ClientSession() as s:
+        async with pooled_session() as s:
             async with s.get(
                 "https://api.stackexchange.com/2.3/search/advanced",
                 params={"q": query, "site": "stackoverflow", "pagesize": 8,
@@ -1523,7 +1527,7 @@ async def fetch_opentargets(query: str, **_) -> list[dict]:
     }
     """
     try:
-        async with aiohttp.ClientSession() as s:
+        async with pooled_session() as s:
             async with s.post(
                 "https://api.platform.opentargets.org/api/v4/graphql",
                 json={"query": gql, "variables": {"q": query}},
@@ -1548,7 +1552,7 @@ async def fetch_opentargets(query: str, **_) -> list[dict]:
 # ── KEGG Pathways (REST — free) ───────────────────────────────────────────────
 async def fetch_kegg(query: str, **_) -> list[dict]:
     try:
-        async with aiohttp.ClientSession() as s:
+        async with pooled_session() as s:
             async with s.get(
                 f"https://rest.kegg.jp/find/pathway/{query.replace(' ', '%20')}",
                 timeout=_timeout(2000),
@@ -1576,7 +1580,7 @@ async def fetch_rcsb_pdb(query: str, **_) -> list[dict]:
             "return_type": "entry",
             "request_options": {"paginate": {"start": 0, "rows": 8}},
         }
-        async with aiohttp.ClientSession() as s:
+        async with pooled_session() as s:
             async with s.post(
                 "https://search.rcsb.org/rcsbsearch/v2/query",
                 json=payload, timeout=_timeout(2000),
@@ -1601,7 +1605,7 @@ async def fetch_imf_data(query: str, **_) -> list[dict]:
     """Fetch IMF DataMapper data series relevant to the query."""
     try:
         # IMF DataMapper metadata endpoint
-        async with aiohttp.ClientSession() as s:
+        async with pooled_session() as s:
             async with s.get(
                 "https://www.imf.org/external/datamapper/api/v1/indicators",
                 timeout=_timeout(2500),
@@ -1630,7 +1634,7 @@ async def fetch_noaa_climate(query: str, **_) -> list[dict]:
     if not key:
         return []
     try:
-        async with aiohttp.ClientSession() as s:
+        async with pooled_session() as s:
             async with s.get(
                 "https://www.ncdc.noaa.gov/cdo-web/api/v2/datasets",
                 params={"limit": 8},
@@ -1655,7 +1659,7 @@ async def fetch_noaa_climate(query: str, **_) -> list[dict]:
 # ── GovTrack (Congress tracker — free, no key) ───────────────────────────────
 async def fetch_govtrack(query: str, **_) -> list[dict]:
     try:
-        async with aiohttp.ClientSession() as s:
+        async with pooled_session() as s:
             async with s.get(
                 "https://www.govtrack.us/api/v2/bill",
                 params={"q": query, "limit": 8, "order_by": "-current_status_date"},
@@ -1715,7 +1719,7 @@ async def fetch_youtube_transcripts(query: str, **_) -> list[dict]:
 # ── Wikisource (MediaWiki API — free, no key) ─────────────────────────────────
 async def fetch_wikisource(query: str, **_) -> list[dict]:
     try:
-        async with aiohttp.ClientSession() as s:
+        async with pooled_session() as s:
             async with s.get(
                 "https://en.wikisource.org/w/api.php",
                 params={"action": "query", "list": "search", "srsearch": query,
@@ -1740,7 +1744,7 @@ async def fetch_wikisource(query: str, **_) -> list[dict]:
 # ── Library of Congress (free, key from environment) ─────────────────────────
 async def fetch_library_of_congress(query: str, **_) -> list[dict]:
     try:
-        async with aiohttp.ClientSession() as s:
+        async with pooled_session() as s:
             async with s.get(
                 "https://www.loc.gov/search/",
                 params={"q": query, "fo": "json", "c": 8},
@@ -1767,7 +1771,7 @@ async def fetch_library_of_congress(query: str, **_) -> list[dict]:
 # ── ProofWiki (MediaWiki scrape — free) ───────────────────────────────────────
 async def fetch_proofwiki(query: str, **_) -> list[dict]:
     try:
-        async with aiohttp.ClientSession() as s:
+        async with pooled_session() as s:
             async with s.get(
                 "https://proofwiki.org/w/api.php",
                 params={"action": "query", "list": "search", "srsearch": query,
@@ -1792,7 +1796,7 @@ async def fetch_proofwiki(query: str, **_) -> list[dict]:
 async def fetch_reddit(query: str, **_) -> list[dict]:
     """Uses Reddit's public JSON search (no key needed for public posts)."""
     try:
-        async with aiohttp.ClientSession() as s:
+        async with pooled_session() as s:
             async with s.get(
                 "https://www.reddit.com/search.json",
                 params={"q": query, "limit": 8, "sort": "relevance", "type": "link"},
@@ -1830,8 +1834,12 @@ async def fetch_opencitations_citing(doi: str, timeout_ms: int = 4000) -> list[d
     doi_enc = quote(doi.strip(), safe="")
     url = f"https://api.opencitations.net/index/v2/citations/{doi_enc}"
     try:
-        async with aiohttp.ClientSession(timeout=_timeout(timeout_ms)) as sess:
-            async with sess.get(url, headers={"Accept": "application/json"}) as resp:
+        async with pooled_session() as sess:
+            async with sess.get(
+                url,
+                headers={"Accept": "application/json"},
+                timeout=_timeout(timeout_ms),
+            ) as resp:
                 if resp.status != 200:
                     return []
                 data = await resp.json(content_type=None)
@@ -1864,8 +1872,12 @@ async def fetch_opencitations_references(doi: str, timeout_ms: int = 4000) -> li
     doi_enc = quote(doi.strip(), safe="")
     url = f"https://api.opencitations.net/index/v2/references/{doi_enc}"
     try:
-        async with aiohttp.ClientSession(timeout=_timeout(timeout_ms)) as sess:
-            async with sess.get(url, headers={"Accept": "application/json"}) as resp:
+        async with pooled_session() as sess:
+            async with sess.get(
+                url,
+                headers={"Accept": "application/json"},
+                timeout=_timeout(timeout_ms),
+            ) as resp:
                 if resp.status != 200:
                     return []
                 data = await resp.json(content_type=None)
@@ -1904,8 +1916,8 @@ async def fetch_jina_url(url: str, timeout_ms: int = 8000) -> str:
     if jina_key:
         headers["Authorization"] = f"Bearer {jina_key}"
     try:
-        async with aiohttp.ClientSession(timeout=_timeout(timeout_ms)) as sess:
-            async with sess.get(jina_url, headers=headers) as resp:
+        async with pooled_session() as sess:
+            async with sess.get(jina_url, headers=headers, timeout=_timeout(timeout_ms)) as resp:
                 if resp.status != 200:
                     return ""
                 return await resp.text()
@@ -1927,8 +1939,8 @@ async def fetch_jina_search(query: str, timeout_ms: int = 6000) -> list[dict]:
     if jina_key:
         headers["Authorization"] = f"Bearer {jina_key}"
     try:
-        async with aiohttp.ClientSession(timeout=_timeout(timeout_ms)) as sess:
-            async with sess.get(search_url, headers=headers) as resp:
+        async with pooled_session() as sess:
+            async with sess.get(search_url, headers=headers, timeout=_timeout(timeout_ms)) as resp:
                 if resp.status != 200:
                     return []
                 data = await resp.json(content_type=None)

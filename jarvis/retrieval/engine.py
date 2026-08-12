@@ -38,6 +38,7 @@ from retrieval.hyde              import hyde_expand
 from retrieval.knowledge_graph   import expand_query_with_graph
 from retrieval.semantic_scholar  import search_papers as semantic_scholar_search
 from retrieval.source_router     import get_source_router, icite_enrich, conceptnet_enrich
+from retrieval.http_pool         import pooled_session
 from pipeline.sources.registry   import detect_domains
 
 # ── CRAG relevance threshold ──────────────────────────────────────────────────
@@ -368,7 +369,7 @@ async def _searxng_search(query: str) -> list[dict]:
     url = f"{SEARXNG_URL}/search"
     params = {"q": query, "format": "json", "language": "en", "safesearch": 0}
     try:
-        async with aiohttp.ClientSession() as s:
+        async with pooled_session() as s:
             async with s.get(url, params=params, timeout=aiohttp.ClientTimeout(total=3)) as r:
                 data = await r.json()
         return data.get("results", [])[:20]
@@ -381,7 +382,7 @@ async def _tavily_search(query: str) -> list[dict]:
     if not TAVILY_API_KEY:
         return []
     try:
-        async with aiohttp.ClientSession() as s:
+        async with pooled_session() as s:
             async with s.post(
                 "https://api.tavily.com/search",
                 json={"api_key": TAVILY_API_KEY, "query": query,
@@ -444,7 +445,7 @@ async def _exa_search(query: str, num_results: int = 10) -> list[dict]:
     if not EXA_API_KEY:
         return []
     try:
-        async with aiohttp.ClientSession() as s:
+        async with pooled_session() as s:
             async with s.post(
                 "https://api.exa.ai/search",
                 headers={"x-api-key": EXA_API_KEY, "Content-Type": "application/json"},
@@ -507,7 +508,7 @@ async def _newsapi_search(query: str, page_size: int = 10) -> list[dict]:
     if not any(sig in query.lower() for sig in _news_signals):
         return []
     try:
-        async with aiohttp.ClientSession() as s:
+        async with pooled_session() as s:
             async with s.get(
                 "https://newsapi.org/v2/everything",
                 params={

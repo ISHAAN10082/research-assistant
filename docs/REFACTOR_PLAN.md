@@ -239,10 +239,16 @@ One `asyncio.gather` across retrieval + memory + LightRAG at `engine.py:829–94
 
 **Lesson for the rest of this plan:** any step that increases concurrency around a lazily-initialized singleton (embedding model, reranker, DB client, HTTP session pool in 01b) needs to check whether that singleton's init is actually safe under concurrent first call — `@lru_cache` alone does not guarantee it.
 
-#### 01b · HTTP connection pooling ← *new, high value*
-Replace 64 per-request `aiohttp.ClientSession()` (48 in `clients.py`) with one shared session created at startup, using `TCPConnector(limit=100, ttl_dns_cache=300)`.
+#### 01b · HTTP connection pooling — ✅ DONE (2026-08-12)
+Replace per-request `aiohttp.ClientSession()` with one shared session, using `TCPConnector(limit=100, ttl_dns_cache=300)`.
 
-**Note:** `ConnectionPool` already exists at `latency.py:126` — well-built, `httpx`-based, per-`base_url`, keepalive 20/100/30s. But it is **httpx** and targets *LLM provider* calls with bearer auth, while the 64 dead sites are **aiohttp** *source* fetches. So it does not drop in directly; either add an aiohttp sibling or migrate `clients.py` to httpx. Inspect before writing.
+**Note:** `ConnectionPool` at `latency.py:126` is `httpx`-based and targets LLM provider calls with bearer auth — confirmed not a drop-in fit, left untouched. Built a small aiohttp sibling instead: **`retrieval/http_pool.py`** — a double-checked-locked shared session (`get_shared_session()` / `close_shared_session()`) plus `pooled_session()`, a context-manager shim that's a textual drop-in for `async with aiohttp.ClientSession(...) as s:` wherever the constructor took no session-specific kwargs.
+
+**Scope:** the codebase grew since this plan was verified — 72 `aiohttp.ClientSession()` sites exist now, not 64. Wired the pool into the three files actually on the interactive retrieval critical path: `pipeline/sources/clients.py` (54 sites), `retrieval/semantic_scholar.py` (2), `retrieval/engine.py` (4). **Deliberately left out:** `pipeline/nightly.py`, `pipeline/meetings.py`, `pipeline/academic.py`, `pipeline/sources/{news,nightly}_ingest.py` (batch/nightly jobs, not on the interactive path) and `perception/vision.py`, `perception/stt.py` (voice — deferred per this plan's own scope). `inference/providers.py`'s one site is LLM-provider traffic, same category `ConnectionPool` already targets — left alone.
+
+**Six sites needed care, not a blind replace:** 2 passed `headers=` at session-construction time (`fetch_nasa_ads`, `fetch_sec_edgar`) and 4 passed `timeout=` at session level (`fetch_opencitations_citing/references`, `fetch_jina_url/search`) — both must move from the session constructor to the individual `.get()`/`.post()` call, since the shared session can't carry per-caller headers or a per-caller timeout. Handled each individually; the remaining 48 bare `ClientSession()` sites in `clients.py` (plus semantic_scholar's 2 and engine.py's 4) were a pure mechanical swap.
+
+**Verified:** diffed against the pre-change version to separate real regressions from pre-existing/flaky external-API behavior — `fetch_opencitations_citing` returns 0 both before and after (its URL 404s against the current OpenCitations API, unrelated to this change); `fetch_jina_search` returns 0 both before and after (needs `JINA_API_KEY`, unset); `fetch_sec_edgar` briefly showed 0 post-change but reproduced the same 0 on a bare retry against SEC's live endpoint — transient rate-limiting from repeated test calls, not a regression (confirmed by re-running seconds later: 2/1 results). Full retrieval pipeline re-run 5x post-change: identical hit counts to pre-change (50/50/20), no crashes.
 - **Effort:** half–1 day · **Delta:** removes a TLS handshake per source, inside the retrieval budget · **Risk:** low
 
 #### 02 · Fix the cold-start race
