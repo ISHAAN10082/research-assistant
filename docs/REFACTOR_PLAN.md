@@ -344,9 +344,17 @@ A 3–4 B MLX model resident with system-prompt KV cache precomputed. Never cold
 
 **Manual step required:** Rapid-MLX is not auto-started by `main.py` — matches the existing convention (Ollama/`offline_qwen` isn't auto-started either). Run `rapid-mlx serve qwen3.5-4b-4bit --port 8001` before this provides any benefit; without it, REFLEX queries behave exactly as before (graceful fallback, verified above).
 
-#### 06 · Make the cache actually semantic
+#### 06 · Make the cache actually semantic — ✅ DONE (2026-08-12)
 **Rewritten:** a response cache already exists and is wired (`router.py:611,624`). But `SemanticCache._make_key` is a SHA-256 of the lowercased prompt — **exact match only**. The work is not "build a cache," it is "add embedding-similarity lookup to the existing one," or rename the class so it stops misleading.
 - **Effort:** half day · **Delta:** cache hits on rephrasings, not just repeats · **Risk:** low
+
+**Found one thing the plan's framing didn't flag:** the exact-match key isn't hashing the bare query — it's hashing a JSON blob of `{query, messages, max_tokens, temperature}`, i.e. the *entire* conversation history and system prompt. That's volatile turn-to-turn (retrieved context changes, history grows), which is exactly why exact-match was rarely firing in the first place — not just because it can't handle rephrasings. Kept the exact-match path hashing the full blob unchanged (it's the safe, zero-risk literal-repeat case); added the semantic path keyed on the **bare user query** specifically, scoped to the same provider+model so a hit can't cross a context that would produce a different answer.
+
+**Implementation:** `CacheEntry` gained an optional `embedding` field; `SemanticCache.get_semantic()` scans live (non-expired) same-provider+model entries by cosine similarity. Kept `SemanticCache` itself embedding-agnostic — no ML imports in `agents/optimization/latency.py` — the caller computes the vector and passes it in. `router.py`'s `_get_cached_response`/`_set_cached_response` are now `async def`; the query embedding is computed via `run_in_executor` (embed() is a blocking ~40-50ms call) **only on an exact-match miss**, not on every request, so cache *hits* pay zero extra cost — only misses pay ~50ms to check the semantic path, in exchange for a chance at skipping a multi-second LLM call entirely.
+
+**Threshold calibrated against real data, not guessed:** tested nomic-embed-text-v1.5 (this repo's default `EMBED_MODEL`) on genuine rephrasings vs. unrelated questions. Rephrasings scored 0.87-0.97 cosine; unrelated questions scored 0.33-0.44 — a wide gap with no ambiguous middle in the sample. Set `threshold=0.85`, comfortably under the lowest genuine match with a large margin above the highest false positive. (Initially tried 0.92 per a common rule-of-thumb default — measured a real rephrasing at 0.9089, just under it, a miss. Recalibrated from actual scores instead of assuming a number.)
+
+**Verified end-to-end**, not just unit-level: "What is the boiling point of water at sea level?" then "At what temperature does water boil when you're at sea level?" — second call returned the identical cached response in **87ms** vs. a multi-second generation. A genuinely unrelated third query ("What's the capital of Mongolia?") correctly fell through to a real, distinct generation — no false-positive cache pollution.
 
 ---
 

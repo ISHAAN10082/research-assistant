@@ -18,7 +18,7 @@ import asyncio
 import json
 import logging
 from enum import Enum
-from typing import AsyncGenerator
+from typing import AsyncGenerator, Any
 
 import sys, os
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
@@ -602,18 +602,42 @@ class Router:
             except Exception:
                 return None
 
-        def _get_cached_response(selected_provider: Provider, msgs: list[dict]) -> str | None:
+        async def _query_embedding() -> Any:
+            """Off the event loop — embed() is a blocking call (~40-50ms on
+            CPU). Only invoked on an exact-match cache miss/write, not on
+            every request, so this is not on the hot path for cache hits."""
+            try:
+                from retrieval.dense import embed
+                loop = asyncio.get_event_loop()
+                vec = await loop.run_in_executor(None, embed, [query.strip()], "query")
+                return vec[0]
+            except Exception as embed_err:
+                log.debug("Cache embedding skipped: %s", embed_err)
+                return None
+
+        async def _get_cached_response(selected_provider: Provider, msgs: list[dict]) -> str | None:
             cache_args = _cache_prompt(msgs, selected_provider)
             if cache_args is None:
                 return None
             prompt_cache, model_name = cache_args
             try:
-                return latency_optimizer.get_cached(prompt_cache, selected_provider.value, model_name)
+                exact = latency_optimizer.get_cached(prompt_cache, selected_provider.value, model_name)
+                if exact is not None:
+                    return exact
+                # step 06: exact match missed (the cache key includes the full
+                # message/context blob, which is volatile turn-to-turn) --
+                # fall back to embedding-similarity match on the bare query,
+                # scoped to the same provider+model so a stale-context hit
+                # can't cross providers.
+                vec = await _query_embedding()
+                if vec is None:
+                    return None
+                return latency_optimizer.get_cached_semantic(vec, selected_provider.value, model_name)
             except Exception as cache_err:
                 log.debug("Latency cache read skipped: %s", cache_err)
                 return None
 
-        def _set_cached_response(selected_provider: Provider, msgs: list[dict], response_text: str) -> None:
+        async def _set_cached_response(selected_provider: Provider, msgs: list[dict], response_text: str) -> None:
             if not response_text or latency_optimizer is None:
                 return
             cache_args = _cache_prompt(msgs, selected_provider)
@@ -621,7 +645,9 @@ class Router:
                 return
             prompt_cache, model_name = cache_args
             try:
-                latency_optimizer.set_cached(prompt_cache, selected_provider.value, model_name, response_text)
+                vec = await _query_embedding()
+                latency_optimizer.set_cached(prompt_cache, selected_provider.value, model_name, response_text,
+                                              embedding=vec)
             except Exception as cache_err:
                 log.debug("Latency cache write skipped: %s", cache_err)
 
@@ -726,7 +752,7 @@ class Router:
                 raise ValueError(f"Request too large for provider {provider.value}")
             if adj_max_tokens != max_tokens:
                 log.info("Adjusting max_tokens %d → %d for %s", max_tokens, adj_max_tokens, provider.value)
-            cached = _get_cached_response(provider, effective_messages)
+            cached = await _get_cached_response(provider, effective_messages)
             if cached:
                 log.info("Latency cache hit for %s", provider.value)
                 for start in range(0, len(cached), 192):
@@ -758,7 +784,7 @@ class Router:
             approx_tokens = len(full_text.split()) * 1.3
             self._limiter.consume(provider.value, int(approx_tokens), count_request=False)
             self._limiter.success(provider.value)
-            _set_cached_response(provider, effective_messages, full_text)
+            await _set_cached_response(provider, effective_messages, full_text)
             return
 
         except Exception as e:
@@ -778,7 +804,7 @@ class Router:
                         raise ValueError(f"Request too large for fallback {fallback.value}")
                     if adj_max_tokens != max_tokens:
                         log.info("Adjusting max_tokens %d → %d for %s", max_tokens, adj_max_tokens, fallback.value)
-                    cached = _get_cached_response(fallback, effective_messages)
+                    cached = await _get_cached_response(fallback, effective_messages)
                     if cached:
                         log.info("Latency cache hit for fallback %s", fallback.value)
                         for start in range(0, len(cached), 192):
@@ -803,7 +829,7 @@ class Router:
                     approx_tokens = len(full_text.split()) * 1.3
                     self._limiter.consume(fallback.value, int(approx_tokens), count_request=False)
                     self._limiter.success(fallback.value)
-                    _set_cached_response(fallback, effective_messages, full_text)
+                    await _set_cached_response(fallback, effective_messages, full_text)
                     return
                 except Exception as fb_err:
                     log.warning("Fallback %s also failed: %s", fallback.value, fb_err)

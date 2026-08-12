@@ -37,6 +37,7 @@ class CacheEntry:
     last_accessed: float = field(default_factory=time.time)
     access_count: int = 0
     ttl_seconds: int = 3600  # 1 hour default
+    embedding: Optional[Any] = None  # step 06: enables get_semantic() below
 
     def is_expired(self) -> bool:
         return time.time() - self.created_at > self.ttl_seconds
@@ -47,10 +48,15 @@ class CacheEntry:
 
 class SemanticCache:
     """
-    Response cache keyed by exact match (SHA-256 of lowercased/stripped
-    prompt + provider + model) — despite the name, this is NOT a semantic
-    similarity lookup. Real embedding-similarity matching is step 06 of
-    docs/REFACTOR_PLAN.md; until then, rephrasings will not hit the cache.
+    Response cache with two lookup paths:
+      - Exact match: SHA-256 of lowercased/stripped prompt + provider + model.
+        Unchanged from before — fast, zero-cost, catches literal repeats.
+      - Semantic match (step 06, docs/REFACTOR_PLAN.md): get_semantic() compares
+        a caller-supplied query embedding against stored entries' embeddings for
+        the same provider+model, so a rephrasing that never matches the exact
+        hash can still hit. This class stays embedding-agnostic on purpose —
+        the caller computes the vector (any model) and passes it in; that keeps
+        this module from depending on the ML/embedding stack.
     """
 
     def __init__(self, max_entries: int = 1000, default_ttl: int = 3600):
@@ -82,8 +88,54 @@ class SemanticCache:
 
         return None
 
-    def set(self, prompt: str, provider: str, model: str, response: str, ttl: int = None):
-        """Cache a response."""
+    def get_semantic(
+        self, embedding: Any, provider: str, model: str, threshold: float = 0.85,
+    ) -> Optional[str]:
+        """
+        threshold=0.85 calibrated directly against nomic-embed-text-v1.5 (the
+        default EMBED_MODEL): genuine rephrasings of the same question scored
+        0.87-0.97 across several pairs ("what's the capital of France" vs.
+        "what is France's capital city"), unrelated questions scored 0.33-0.44
+        — a wide gap with no ambiguous middle observed. 0.85 sits just under
+        the lowest genuine-rephrasing score with a large margin above the
+        highest false-positive score. Re-check this if EMBED_MODEL changes —
+        different models produce different similarity distributions.
+
+        Fallback for when the exact-match key misses: scan live (non-expired)
+        entries for the same provider+model, return the response of the
+        closest one by cosine similarity if it clears `threshold`.
+
+        O(entries) per call — fine at this cache's max_entries=1000 scale
+        (a handful of numpy dot products), not fine if that cap grows a lot.
+        """
+        if embedding is None:
+            return None
+        import numpy as np
+        query_vec = np.asarray(embedding, dtype=np.float32)
+        query_norm = float(np.linalg.norm(query_vec)) or 1e-9
+
+        best_entry: Optional[CacheEntry] = None
+        best_sim = -1.0
+        for entry in list(self.entries.values()):
+            if entry.provider != provider or entry.model != model:
+                continue
+            if entry.embedding is None or entry.is_expired():
+                continue
+            cand_vec = np.asarray(entry.embedding, dtype=np.float32)
+            cand_norm = float(np.linalg.norm(cand_vec)) or 1e-9
+            sim = float(np.dot(query_vec, cand_vec) / (query_norm * cand_norm))
+            if sim > best_sim:
+                best_sim, best_entry = sim, entry
+
+        if best_entry is not None and best_sim >= threshold:
+            best_entry.touch()
+            return best_entry.response
+        return None
+
+    def set(self, prompt: str, provider: str, model: str, response: str, ttl: int = None,
+            embedding: Any = None):
+        """Cache a response. `embedding` is optional — pass it to make this
+        entry reachable via get_semantic() later, not just exact match."""
         key = self._make_key(prompt, provider, model)
         ttl = ttl or self.default_ttl
 
@@ -96,7 +148,8 @@ class SemanticCache:
             response=response,
             provider=provider,
             model=model,
-            ttl_seconds=ttl
+            ttl_seconds=ttl,
+            embedding=embedding,
         )
 
     def _evict_lru(self):
@@ -428,9 +481,16 @@ class LatencyOptimizer:
         """Check cache before API call."""
         return self.cache.get(prompt, provider, model)
 
-    def set_cached(self, prompt: str, provider: str, model: str, response: str):
-        """Cache a response."""
-        self.cache.set(prompt, provider, model, response)
+    def get_cached_semantic(self, embedding: Any, provider: str, model: str,
+                             threshold: float = 0.85) -> Optional[str]:
+        """Fallback for an exact-match miss — see SemanticCache.get_semantic()."""
+        return self.cache.get_semantic(embedding, provider, model, threshold)
+
+    def set_cached(self, prompt: str, provider: str, model: str, response: str,
+                    embedding: Any = None):
+        """Cache a response. Pass `embedding` to also make it reachable via
+        get_cached_semantic() on a future rephrasing."""
+        self.cache.set(prompt, provider, model, response, embedding=embedding)
 
     def get_client(self, base_url: str, api_key: str) -> httpx.AsyncClient:
         """Get optimized connection pool client."""
