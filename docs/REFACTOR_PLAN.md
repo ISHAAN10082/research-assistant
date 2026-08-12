@@ -207,9 +207,25 @@ The second-order effect matters more: **once work is off the critical path, spee
 
 ### Phase A — Instrument and de-risk
 
-#### 00 · Baseline timings
+#### 00 · Baseline timings — ✅ DONE (2026-08-12)
 ~20 real end-to-end timings, broken out per stage. Include: reranker device, embed latency, external fan-out tail, and whether `GROQ_API_KEY` actually authenticates. Everything below is measured against this.
 - **Effort:** 1 hour · **Delta:** none — this is the ruler
+
+**Results — measured against live `~/.jarvis` KB (1265 KG entities, real Chroma+BM25 index), real venv:**
+
+| Stage | Assumed (ceiling) | Measured (median, n=5) | Verdict |
+|---|---|---|---|
+| `GROQ_API_KEY` | "ambiguous" | **Dead.** Live probe → `401 invalid_api_key`. | Comment was correct, not stale. |
+| Embed (CPU pin) | — | **49 ms** / query, warm | Not a bottleneck. CPU pin is fine as-is. |
+| Reranker device | "unknown" | **`mps:0`** (auto-selected onto GPU) | Resolved — it's on GPU already. |
+| Reranker latency, `input_n=15` | 100–300 ms | **507 ms** (range 420–917) | **2–3× over the assumed budget.** |
+| `retrieve()` full COGNITION run | 3.0 s (the *timeout*, not a measurement) | **6.14 s** (range 5.0–8.3 s) | **Retrieval overruns its own timeout by >2×, every call.** In production this is silently cut at `asyncio.wait_for(timeout=3.0)` and returns partial results on every single COGNITION query — not an edge case. |
+| Memory recall | 200–400 ms | **222 ms** | Matches assumption. |
+| LightRAG `format_for_prompt` | 2.0 s (ceiling) | **2.4 ms** warm (one cold call at 66 ms) | **~1000× faster than the assumed ceiling. Not a bottleneck at all** — the 2.0s budget in the timing diagram is pure headroom, never spent. |
+| HyDE (Cerebras) | mixed value (RAGSmith) | **0 hits, 429 rate-limit errors** under back-to-back queries | Confirms fragility; supports demoting to DEEP_RESEARCH-only (step 04). |
+| External source fan-out | inside budget | **0 hits** across all 5 test queries despite sources being selected | Unresolved — plausibly an artifact of the Cerebras 429s cascading (HyDE failure → degraded query) or of rapid-fire test queries tripping other providers' rate limits too. Needs a slower, isolated re-run before treating as a real bug. |
+
+**Revised mental model for the rest of this plan:** the timing diagram in §3 (`retrieval 3.0s │ mem 0.4 │ LightRAG 2.0s │ LLM 0.5s`) used *ceilings*, and the ceilings were misleading in both directions — retrieval is actually the whole story (6.1s, capped to 3.0s in practice) and LightRAG is noise (2ms, not 2s). Step 01's `gather()` win is smaller than `2.4s` on paper suggested, because LightRAG was never actually costing 2.0s to overlap. **The real lever is retrieval's internal 6.1s, not the serial layering.** Steps 01b (connection pooling) and 04 (drop HyDE) both attack pieces of that 6.1s directly and now look higher-leverage than the gather() alone.
 
 #### 01 · Parallelize the independent stages
 One `asyncio.gather` across retrieval + memory + LightRAG + profile at `engine.py:829–945`. Push `_memory_recall_bundle` (`:919`) and the three sync searches (`retrieval/engine.py:132–134`) into `run_in_executor`.
