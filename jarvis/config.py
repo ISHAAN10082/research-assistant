@@ -227,8 +227,10 @@ BUDGET_REFLEX_ONLY_PCT = 0.90   # at 90%: reflex queries only
 #     nomic-ai/nomic-embed-text-v1.5  — 768-d, fast, MIT licence
 #
 #   Level 1 (recommended upgrade, ~13% better retrieval accuracy):
-#     Qwen/Qwen3-Embedding            — 1536-d, Matryoshka, Apache 2.0
-#     Set: EMBED_MODEL=Qwen/Qwen3-Embedding
+#     Qwen/Qwen3-Embedding-0.6B       — 1024-d (measured directly, not 1536-d), Apache 2.0.
+#     Runs well on MPS once warm (~35-45ms measured vs. nomic's ~45-50ms on
+#     CPU) — see _embed_device() in retrieval/dense.py.
+#     Set: EMBED_MODEL=Qwen/Qwen3-Embedding-0.6B
 #
 #   Level 2 (state-of-the-art, higher memory):
 #     BAAI/bge-m3                     — 1024-d, multilingual, MIT

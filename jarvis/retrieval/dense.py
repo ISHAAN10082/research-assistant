@@ -58,16 +58,36 @@ _embed_model_lock = threading.Lock()
 _embed_model: Optional[SentenceTransformer] = None
 
 
+def _embed_device() -> str:
+    """
+    nomic-embed-text-v1.5 is pinned to CPU deliberately — MPS causes issues
+    with it specifically. That pin is nomic-specific, not a general rule:
+    directly measured Qwen/Qwen3-Embedding-0.6B at ~35-45ms on MPS once warm
+    vs. ~155-196ms on CPU for the same model (REFACTOR_PLAN.md step 02c) —
+    an ~4x win. Other models default to MPS if available.
+    """
+    if "nomic" in EMBED_MODEL.lower():
+        return "cpu"
+    try:
+        import torch
+        if torch.backends.mps.is_available():
+            return "mps"
+    except Exception:
+        pass
+    return "cpu"
+
+
 def get_embed_model() -> SentenceTransformer:
     global _embed_model
     if _embed_model is None:
         with _embed_model_lock:
             if _embed_model is None:
-                log.info("Loading embedding model: %s", EMBED_MODEL)
+                device = _embed_device()
+                log.info("Loading embedding model: %s (device=%s)", EMBED_MODEL, device)
                 model = SentenceTransformer(
                     EMBED_MODEL,
                     trust_remote_code=True,
-                    device="cpu",          # M4 CPU is fast enough; MPS causes issues with nomic
+                    device=device,
                 )
                 embed_model_ready.set()    # signal: model is loaded, retrieval is safe
                 log.info("Embedding model ready")
@@ -177,7 +197,7 @@ def late_chunk_embed(
     Returns: np.ndarray shape (len(chunk_texts), embed_dim)
     """
     if not chunk_texts:
-        return np.empty((0, 768), dtype=np.float32)
+        return np.empty((0, get_embed_model().get_sentence_embedding_dimension()), dtype=np.float32)
 
     try:
         import torch
@@ -347,7 +367,7 @@ def dense_search(
 ) -> list[dict]:
     """
     Two-phase Matryoshka search:
-      Phase 1: embed query (full 768-d), query ChromaDB (HNSW, cosine), get top-200
+      Phase 1: embed query (full dimensionality of EMBED_MODEL), query ChromaDB (HNSW, cosine), get top-200
       Phase 2: re-score top-200 with full embeddings, return top-n_results
 
     Returns list of dicts with keys: id, text, metadata, score
@@ -367,7 +387,7 @@ def dense_search(
     if count == 0:
         return []
 
-    # Query vector (full 768-d, normalized)
+    # Query vector (full dimensionality of EMBED_MODEL, normalized)
     q_vec = embed([query], prompt_name="query")[0]
 
     # Phase 1: HNSW search — ChromaDB handles this efficiently
