@@ -1,0 +1,770 @@
+<title>Jarvis — System Blueprint</title>
+<style>
+:root{
+  --bg:#ECEFEF; --surface:#FFFFFF; --surface-2:#F4F6F6;
+  --ink:#16212B; --ink-soft:#4B5A66; --ink-faint:#7C8A93;
+  --line:#C7D0D2; --line-strong:#A9B4B6;
+  --accent:#B8631E; --accent-soft:#F1DCC3; --accent-ink:#7A3F0F;
+  --ok:#3E7D5A; --ok-soft:#DCEBE2;
+  --bad:#A63A3A; --bad-soft:#F3DEDD;
+  --font-display:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;
+  --font-body:-apple-system,BlinkMacSystemFont,"Segoe UI","Helvetica Neue",Arial,sans-serif;
+  --font-mono:ui-monospace,"SF Mono","Cascadia Code","Roboto Mono",Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme: dark){
+  :root{
+    --bg:#10161D; --surface:#161F29; --surface-2:#1B2530;
+    --ink:#E4E8EA; --ink-soft:#9DACB5; --ink-faint:#6E7C86;
+    --line:#2A3742; --line-strong:#3A4A56;
+    --accent:#E08A3E; --accent-soft:#3A2A18; --accent-ink:#F0B57A;
+    --ok:#5FAE82; --ok-soft:#1C2E24;
+    --bad:#D2685F; --bad-soft:#33201E;
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#10161D; --surface:#161F29; --surface-2:#1B2530;
+  --ink:#E4E8EA; --ink-soft:#9DACB5; --ink-faint:#6E7C86;
+  --line:#2A3742; --line-strong:#3A4A56;
+  --accent:#E08A3E; --accent-soft:#3A2A18; --accent-ink:#F0B57A;
+  --ok:#5FAE82; --ok-soft:#1C2E24;
+  --bad:#D2685F; --bad-soft:#33201E;
+}
+:root[data-theme="light"]{
+  --bg:#ECEFEF; --surface:#FFFFFF; --surface-2:#F4F6F6;
+  --ink:#16212B; --ink-soft:#4B5A66; --ink-faint:#7C8A93;
+  --line:#C7D0D2; --line-strong:#A9B4B6;
+  --accent:#B8631E; --accent-soft:#F1DCC3; --accent-ink:#7A3F0F;
+  --ok:#3E7D5A; --ok-soft:#DCEBE2;
+  --bad:#A63A3A; --bad-soft:#F3DEDD;
+}
+*{box-sizing:border-box;}
+body{
+  margin:0; background:var(--bg); color:var(--ink);
+  font-family:var(--font-body); line-height:1.6; font-size:16px;
+  -webkit-font-smoothing:antialiased;
+}
+::selection{background:var(--accent-soft); color:var(--ink);}
+a{color:var(--accent-ink);}
+h1,h2,h3,h4{font-family:var(--font-display); font-weight:400; text-wrap:balance; margin:0;}
+code, .mono{font-family:var(--font-mono); font-size:0.86em;}
+p{margin:0 0 1em 0; max-width:66ch;}
+p:last-child{margin-bottom:0;}
+
+/* ---------- shell layout ---------- */
+.shell{display:grid; grid-template-columns:248px 1fr; max-width:1240px; margin:0 auto;}
+@media (max-width:900px){ .shell{grid-template-columns:1fr;} }
+
+nav.toc{
+  position:sticky; top:0; align-self:start; height:100vh; overflow-y:auto;
+  padding:2.2rem 1.2rem 2rem 1.6rem; border-right:1px solid var(--line);
+  scrollbar-width:thin;
+}
+@media (max-width:900px){
+  nav.toc{position:static; height:auto; border-right:none; border-bottom:1px solid var(--line);
+    padding:1.2rem 1.4rem; overflow-x:auto; white-space:nowrap;}
+  nav.toc ol{display:flex; gap:1.1rem;}
+  nav.toc li{margin:0 !important;}
+}
+.toc-brand{font-family:var(--font-display); font-size:1.05rem; margin-bottom:0.2rem;}
+.toc-brand .rule{display:block; width:2.2rem; height:2px; background:var(--accent); margin:0.5rem 0 1.1rem;}
+nav.toc ol{list-style:none; margin:0; padding:0; counter-reset:sec;}
+nav.toc li{counter-increment:sec; margin-bottom:0.55rem;}
+nav.toc a{
+  display:block; text-decoration:none; color:var(--ink-soft); font-size:0.86rem;
+  border-left:2px solid transparent; padding-left:0.7rem;
+}
+nav.toc a::before{
+  content:counter(sec,decimal-leading-zero)" "; font-family:var(--font-mono);
+  color:var(--ink-faint); margin-right:0.15rem;
+}
+nav.toc a:hover{color:var(--ink);}
+nav.toc a.active{color:var(--ink); border-left-color:var(--accent); font-weight:600;}
+
+main{padding:2.4rem 2.6rem 6rem; min-width:0;}
+@media (max-width:900px){ main{padding:2rem 1.4rem 4rem;} }
+
+/* ---------- header ---------- */
+header.hero{max-width:70ch; margin-bottom:3.2rem;}
+header.hero .eyebrow{
+  font-family:var(--font-mono); text-transform:uppercase; letter-spacing:0.12em;
+  font-size:0.72rem; color:var(--accent-ink); margin-bottom:0.9rem;
+}
+header.hero h1{font-size:2.5rem; line-height:1.12; margin-bottom:0.9rem;}
+header.hero p.lede{font-size:1.05rem; color:var(--ink-soft); max-width:62ch;}
+header.hero .stats{display:flex; gap:1.6rem; margin-top:1.6rem; flex-wrap:wrap;}
+header.hero .stat{font-family:var(--font-mono); font-size:0.78rem; color:var(--ink-faint);}
+header.hero .stat b{display:block; font-family:var(--font-display); font-size:1.3rem; color:var(--ink); font-weight:400;}
+
+/* ---------- sections ---------- */
+section{margin-bottom:3.6rem; scroll-margin-top:1.5rem;}
+section .sec-head{display:flex; align-items:baseline; gap:0.8rem; margin-bottom:1rem; border-bottom:1px solid var(--line); padding-bottom:0.6rem;}
+section .sec-num{font-family:var(--font-mono); color:var(--accent-ink); font-size:0.85rem;}
+section h2{font-size:1.5rem;}
+section h3{font-size:1.12rem; margin:1.6rem 0 0.6rem; color:var(--ink);}
+section .kicker{font-family:var(--font-mono); font-size:0.72rem; color:var(--ink-faint); text-transform:uppercase; letter-spacing:0.08em; margin-bottom:0.3rem;}
+
+/* ---------- blueprint panel (diagrams, tables) ---------- */
+.panel{
+  position:relative; background:var(--surface); border:1px solid var(--line);
+  margin:1.3rem 0; padding:1.4rem 1.5rem;
+}
+.panel::before, .panel::after,
+.panel .tick-br::before, .panel .tick-bl::before{ content:""; position:absolute; width:9px; height:9px; }
+.panel::before{ top:-1px; left:-1px; border-top:2px solid var(--accent); border-left:2px solid var(--accent); }
+.panel::after{ top:-1px; right:-1px; border-top:2px solid var(--accent); border-right:2px solid var(--accent); }
+.panel-corner-b{position:absolute; inset:auto -1px -1px auto; width:9px; height:9px; border-bottom:2px solid var(--accent); border-right:2px solid var(--accent);}
+.panel-corner-b.left{inset:auto auto -1px -1px; border-left:2px solid var(--accent); border-right:none;}
+.panel .cap{font-family:var(--font-mono); font-size:0.72rem; color:var(--ink-faint); margin-bottom:0.9rem; text-transform:uppercase; letter-spacing:0.06em;}
+.panel .diagram-scroll{overflow-x:auto;}
+.panel pre.mermaid{margin:0; display:flex; justify-content:center; min-width:min-content;}
+
+/* ---------- prose helpers ---------- */
+.lead-fact{font-size:1.02rem; color:var(--ink-soft); margin-bottom:1rem;}
+ul.plain, ol.plain{padding-left:1.2rem; margin:0.6rem 0 1.1rem;}
+ul.plain li, ol.plain li{margin-bottom:0.4rem; max-width:62ch;}
+
+/* correction / note callouts */
+.note{
+  border-left:3px solid var(--accent); background:var(--accent-soft);
+  padding:0.85rem 1.1rem; margin:1rem 0; font-size:0.92rem;
+}
+.note .note-label{font-family:var(--font-mono); font-size:0.68rem; text-transform:uppercase; letter-spacing:0.08em; color:var(--accent-ink); margin-bottom:0.35rem; display:block;}
+.note p{max-width:60ch; color:var(--ink);}
+
+/* tables */
+.tbl-wrap{overflow-x:auto;}
+table{border-collapse:collapse; width:100%; font-size:0.86rem;}
+th, td{text-align:left; padding:0.5rem 0.8rem; border-bottom:1px solid var(--line); vertical-align:top;}
+th{font-family:var(--font-mono); font-weight:600; font-size:0.72rem; text-transform:uppercase; letter-spacing:0.04em; color:var(--ink-faint); white-space:nowrap;}
+td.mono, td code{font-family:var(--font-mono); font-size:0.82rem;}
+tr:last-child td{border-bottom:none;}
+td.num{font-variant-numeric:tabular-nums; white-space:nowrap;}
+
+/* status pills */
+.pill{display:inline-block; font-family:var(--font-mono); font-size:0.68rem; padding:0.12rem 0.5rem; border-radius:2px; text-transform:uppercase; letter-spacing:0.03em;}
+.pill.ok{background:var(--ok-soft); color:var(--ok);}
+.pill.bad{background:var(--bad-soft); color:var(--bad);}
+.pill.accent{background:var(--accent-soft); color:var(--accent-ink);}
+
+/* file path chips */
+.filechip{
+  display:inline-flex; align-items:center; gap:0.4rem; font-family:var(--font-mono);
+  font-size:0.78rem; background:var(--surface-2); border:1px solid var(--line);
+  padding:0.15rem 0.55rem; color:var(--ink-soft); white-space:nowrap;
+}
+
+hr.div{border:none; border-top:1px solid var(--line); margin:2rem 0;}
+
+footer{max-width:66ch; padding-top:1rem; border-top:1px solid var(--line); color:var(--ink-faint); font-size:0.82rem;}
+</style>
+
+<div class="shell">
+
+<nav class="toc" id="toc">
+  <div class="toc-brand">Jarvis<span class="rule"></span></div>
+  <ol>
+    <li><a href="#overview">System overview</a></li>
+    <li><a href="#startup">Startup sequence</a></li>
+    <li><a href="#pipeline">The conversation pipeline</a></li>
+    <li><a href="#routing">Metabolic classification</a></li>
+    <li><a href="#providers">Provider selection &amp; fallback</a></li>
+    <li><a href="#retrieval">Retrieval pipeline</a></li>
+    <li><a href="#memory">Episodic memory (EDUs)</a></li>
+    <li><a href="#graphs">The two knowledge graphs</a></li>
+    <li><a href="#agents">Debate &amp; agent commands</a></li>
+    <li><a href="#voice">Voice &amp; vision</a></li>
+    <li><a href="#nightly">Ingestion &amp; nightly pipeline</a></li>
+    <li><a href="#webui">Web UI &amp; endpoints</a></li>
+    <li><a href="#corrections">Code vs. docs — corrections</a></li>
+  </ol>
+</nav>
+
+<main>
+
+<header class="hero">
+  <div class="eyebrow">Reference · traced from source, not the README</div>
+  <h1>How Jarvis actually works</h1>
+  <p class="lede">Jarvis is a personal research assistant: a FastAPI service plus a voice loop, sitting on top of a "metabolic router" that decides how much compute a query deserves, a retrieval pipeline that blends your own notes with the open web, and an episodic memory that remembers facts about you the way a person would — with decay, not deletion.</p>
+  <p class="lede">This walkthrough traces the real control flow, function by function, through <code>/Users/ishaanmajumdar/Desktop/ro/jarvis/</code>. Where the code disagrees with its own docstrings or the project README, that's called out explicitly rather than smoothed over — see <a href="#corrections">§13</a>.</p>
+  <div class="stats">
+    <div class="stat"><b>~25K</b>lines, 97 files</div>
+    <div class="stat"><b>3</b>compute tiers</div>
+    <div class="stat"><b>30</b>LLM provider endpoints</div>
+    <div class="stat"><b>2</b>independent knowledge graphs</div>
+    <div class="stat"><b>7</b>nightly jobs</div>
+  </div>
+</header>
+
+<!-- ============================================================ -->
+<section id="overview">
+  <div class="sec-head"><span class="sec-num">§01</span><h2>System overview</h2></div>
+  <p class="lead-fact">Everything starts from one process — <code class="mono">python main.py</code> — which spins up a handful of background threads around a single shared <code>ConversationEngine</code>. Whatever the entry point (microphone, browser, iPhone Shortcut), every request funnels into the same function: <code>ConversationEngine.stream_response()</code>.</p>
+
+  <div class="panel">
+    <span class="cap">Fig. 1 — macro architecture</span>
+    <div class="diagram-scroll">
+<pre class="mermaid">
+flowchart TD
+  U["User — mic, web UI, iPhone Shortcut"] --> P{"Entry point"}
+  P -->|"microphone audio"| VAD["perception/vad.py\nSilero VAD"]
+  VAD --> STT["perception/stt.py\nGroq → Deepgram → whisper.cpp"]
+  STT --> ENG
+  P -->|"text, web / API / websocket"| ENG["conversation/engine.py\nConversationEngine.stream_response()"]
+  ENG <--> ROUTE["inference/router.py\nmetabolic tier + provider routing"]
+  ENG <--> RETR["retrieval/engine.py\nHyDE + dense + sparse + rerank"]
+  ENG <--> MEM["memory/*\nepisodic · semantic · procedural · 2 graphs"]
+  ROUTE <--> LLM["9 LLM providers, 30 endpoints\nOpenAI-compatible clients + Gemini REST"]
+  ENG --> OUT{"Output"}
+  OUT -->|"voice mode"| TTS["output/tts.py\nKokoro-82M"]
+  OUT -->|"web / API"| WEB["output/web_ui.py\nFastAPI, port 8765"]
+</pre>
+    </div>
+  </div>
+  <p>Six subsystems, each owning one job: <b>perception</b> turns sound into text, the <b>router</b> decides how hard to think and who answers, <b>retrieval</b> gathers evidence, <b>memory</b> remembers across turns, and <b>output</b> gets the answer back to you. The rest of this document walks each one in the order a request actually passes through them.</p>
+</section>
+
+<!-- ============================================================ -->
+<section id="startup">
+  <div class="sec-head"><span class="sec-num">§02</span><h2>Startup sequence</h2></div>
+  <p class="lead-fact"><span class="filechip">main.py</span> is a thread orchestrator, not a monolith. Each subsystem runs on its own daemon thread so a stuck STT model or a hung web request never blocks the others.</p>
+  <div class="panel">
+    <span class="cap">Fig. 2 — main()</span>
+    <div class="diagram-scroll">
+<pre class="mermaid">
+flowchart LR
+  MAIN["main()"] --> ARGS["parse_args()\n--no-voice --offline --ptt\n--ingest --no-bar --port ..."]
+  ARGS --> ENGI["ConversationEngine()\ncreated on main thread"]
+  ENGI --> WARM["_start_model_warmup()\nbackground thread:\npre-loads embedder, reranker, LightRAG"]
+  ENGI --> WEBT["start_web_server()\nuvicorn on its own thread, port 8765"]
+  ARGS --> VADT{"--no-voice?"}
+  VADT -->|"no"| VADS["start_vad_loop()\nbackground thread"]
+  ARGS --> OBS{"vault path exists?"}
+  OBS -->|"yes"| OBSW["start_obsidian_watcher()\nbackground thread, watchdog observer"]
+  ARGS --> HK{"--no-bar?"}
+  HK -->|"no"| HOOK["_register_hotkeys()\n⌥S scan · ⌥M cycle mode"]
+  HK -->|"no"| BAR["menu_bar.JarvisMenuBar.run()\nblocks the main thread — macOS requirement"]
+  HK -->|"yes"| HEAD["_run_headless()\nblocks main thread with a sleep loop"]
+</pre>
+    </div>
+  </div>
+  <p>This is exactly how we launched it earlier: <code>python main.py --no-voice --no-bar</code> skips the VAD thread and the menu bar, and falls into <code>_run_headless()</code> — which is why it kept running quietly in the terminal instead of opening a macOS menu bar icon.</p>
+</section>
+
+<!-- ============================================================ -->
+<section id="pipeline">
+  <div class="sec-head"><span class="sec-num">§03</span><h2>The conversation pipeline</h2></div>
+  <p class="lead-fact"><code>stream_response()</code> in <span class="filechip">conversation/engine.py</span> is 900+ lines and the true center of the system. It's mostly a chain of early exits — slash commands and canned replies bail out before ever calling an LLM — followed by a 20-odd step main pipeline for everything else.</p>
+
+  <h3>3.1 — Intake and classification</h3>
+  <div class="panel">
+    <span class="cap">Fig. 3a — dispatch, classification, retrieval orchestration</span>
+    <div class="diagram-scroll">
+<pre class="mermaid">
+flowchart TD
+  Q["raw query arrives"] --> CMD{"first word is a\nslash command?"}
+  CMD -->|"!study !brief !outline\n!faq !mindmap"| NB["_notebook_artifact()"]
+  CMD -->|"!podcast !slides\n!diagram !flowchart"| GEN["generation/* modules"]
+  CMD -->|"!debate"| DEB["agents/debate.py — §9"]
+  CMD -->|"!council !predict !workflow\n!finetune !bench !eval !meeting"| OTH["dedicated agent module,\neach sets its own meta.tier"]
+  CMD -->|"none matched"| DR{"exact match to a canned\nreply? thanks / ok / cool"}
+  DR -->|"yes"| CANNED["yield canned text\ntier = reflex — NO LLM CALL"]
+  DR -->|"no"| SD{"a self-description question?\n'what can you do'"}
+  SD -->|"yes"| CAP["yield hardcoded capability text\nNO LLM CALL"]
+  SD -->|"no"| CLS["classify_tier() + classify_intent()\n— full decision trees in §4"]
+  CLS --> FMT["_detect_format_hint()\ncomparison / timeline / code / math\n/ data / concept / research / prose"]
+  FMT --> PRE{"intent ∈ {CODE, SCIENCE}\nand tier = DEEP_RESEARCH?"}
+  PRE -->|"yes"| RES["fire research_before_code() async\n8s budget, awaited later, non-blocking"]
+  PRE -->|"no"| RTV
+  RES --> RTV["retrieval.engine.retrieve()\nbudget & top_k scaled by tier —\nREFLEX 0.8s/5 · COGNITION 3s/12 · DEEP 6s/20"]
+  RTV --> MH{"tier = DEEP_RESEARCH\nand chunks found?"}
+  MH -->|"yes"| MHOP["_multi_hop_retrieve()\ndecompose via Gemma-4B →\nsub-retrieve each → rerank merged pool"]
+  MH -->|"no"| PRI
+  MHOP --> PRI["_prioritize_context_chunks()\nexternal sources first, for\nSCIENCE / ANALYSIS / MATH / CODE"]
+  PRI --> COU{"tier = DEEP_RESEARCH\nand council feature on?"}
+  COU -->|"yes"| CNL["council.engine.run_council()\nCouncil of Scientists"]
+  COU -->|"no"| CLU
+  CNL --> CLU["cluster_citations()\n+ build_retrieval_diagnostics()"]
+  CLU --> MRB["_memory_recall_bundle()\ntwo-pass EDU recall — §7"]
+  MRB --> KG["memory/lightrag knowledge-graph\ncontext, gated: needs >10 entities"]
+  KG --> PROF["user profile block +\nfamiliar-concepts context"]
+  PROF --> NXT["→ continues in Fig. 3b"]
+</pre>
+    </div>
+  </div>
+
+  <div class="note">
+    <span class="note-label">Worth knowing</span>
+    <p>Two entire categories of reply never touch an LLM at all: exact-match "thanks / ok / cool" turns, and "what can you do" style questions. Both return hardcoded text at <code>tier = reflex</code>. If Jarvis feels instant on small talk, that's why — there's no model call to wait on.</p>
+  </div>
+
+  <h3>3.2 — Prompt assembly, generation, and memory write-back</h3>
+  <div class="panel">
+    <span class="cap">Fig. 3b — system prompt → LLM stream → post-processing</span>
+    <div class="diagram-scroll">
+<pre class="mermaid">
+flowchart TD
+  A["_build_system_prompt()\npersona + profile + memory + KG + council\n+ domain overlay + depth rules + citation rules"] --> B{"tier ≠ REFLEX\nand intent ≠ CONVERSATION?"}
+  B -->|"yes"| C["append EDU_SUFFIX —\ninstructs the model to emit an\nEDU_JSON block after its answer"]
+  B -->|"no"| D["no EDU instruction —\nthis turn produces zero memories"]
+  C --> E
+  D --> E["_fit_messages_to_budget()\ntrim history → condense long query\n→ hard-truncate as a last resort"]
+  E --> F["Router.stream(query, messages,\nthinking_budget, max_tokens) — §5"]
+  F --> G["response streams back,\nyielded to the caller token by token"]
+  G --> H["extract_response_sources()\n+ audit_response_claims()\n+ _build_grounding_audit()\nlexical claim-support scoring"]
+  H --> I["meta{} populated:\ntier, intent, chunks, sources,\nlatency_ms, citation_coverage ..."]
+  I --> J["strip the EDU_JSON block for display,\nappend clean turn to history (last 20 kept)"]
+  J --> K["asyncio.create_task(_store_edus_async())\nnon-blocking — §7"]
+  J --> L["background: update focus stack,\nuser profile, concept tracker"]
+</pre>
+    </div>
+  </div>
+
+  <p>Two details that shape everything downstream: the <b>EDU-write gate</b> in step B means small-talk and reflex-tier turns are deliberately amnesia-prone — Jarvis only bothers extracting memories from turns worth remembering. And the message-fitting step (E) is a real three-stage degradation — trim history, then condense an overlong query by keyword-scoring its paragraphs, then hard-truncate — rather than a single blunt cutoff.</p>
+</section>
+
+<!-- ============================================================ -->
+<section id="routing">
+  <div class="sec-head"><span class="sec-num">§04</span><h2>Metabolic classification</h2></div>
+  <p class="lead-fact">Before any model is chosen, every query gets two independent labels: a <b>tier</b> (how much compute it deserves) and an <b>intent</b> (what kind of task it is). Both are pure keyword/length heuristics — no LLM call, no embedding — which is exactly why classification is free and instant.</p>
+
+  <div class="panel">
+    <span class="cap">Fig. 4 — the two classifiers, checked top to bottom, first match wins</span>
+    <div class="diagram-scroll">
+<pre class="mermaid">
+flowchart TD
+  subgraph T["classify_tier(query)"]
+    direction TB
+    T1["has an image attached?"] -->|yes| TD1["DEEP_RESEARCH"]
+    T1 -->|no| T2["contains a deep keyword?\ncompare / analyze / literature / survey"]
+    T2 -->|yes| TD1
+    T2 -->|no| T3["≥ 150 words?"]
+    T3 -->|yes| TD1
+    T3 -->|no| T4["contains a brevity signal?\nbriefly / tldr / eli5"]
+    T4 -->|yes| TR1["REFLEX — overrides everything below"]
+    T4 -->|no| T5["≤ 8 words?"]
+    T5 -->|yes| TR1
+    T5 -->|no| T6["starts with explain / what is / how does?"]
+    T6 -->|yes| TC1["COGNITION"]
+    T6 -->|no| T7["a math keyword, and > 10 words?"]
+    T7 -->|yes| TD1
+    T7 -->|no| T8["≤ 50 words?"]
+    T8 -->|yes| TR1
+    T8 -->|no| TC1
+  end
+  subgraph I["classify_intent(query)"]
+    direction TB
+    I1["has an image?"] -->|yes| IV["VISION"]
+    I1 -->|no| I2["≤ 6 words, greeting-shaped?"]
+    I2 -->|yes| IC["CONVERSATION"]
+    I2 -->|no| I3["a code keyword? def / class / traceback"]
+    I3 -->|yes| ICO["CODE"]
+    I3 -->|no| I4["math vocabulary? theorem / integral"]
+    I4 -->|yes| IM["MATH"]
+    I4 -->|no| I5["science vocabulary? neural / quantum"]
+    I5 -->|yes| ISC["SCIENCE"]
+    I5 -->|no| I6["explanatory prefix or\nanalysis keyword?"]
+    I6 -->|yes| IAN["ANALYSIS"]
+    I6 -->|no| I7["brainstorm keyword?"]
+    I7 -->|yes| IBR["BRAINSTORM"]
+    I7 -->|no| IDE["DEFAULT"]
+  end
+</pre>
+    </div>
+  </div>
+
+  <h3>What each tier actually buys</h3>
+  <div class="tbl-wrap"><table>
+    <thead><tr><th>Tier</th><th>Retrieval budget</th><th>Chunks</th><th>Output tokens</th><th>Thinking</th></tr></thead>
+    <tbody>
+      <tr><td><span class="pill ok">REFLEX</span></td><td class="num">0.8s</td><td class="num">5</td><td class="num">1,024</td><td>forced off (<code>/no_think</code>)</td></tr>
+      <tr><td><span class="pill accent">COGNITION</span></td><td class="num">3.0s</td><td class="num">12</td><td class="num">6,000</td><td>model default</td></tr>
+      <tr><td><span class="pill bad">DEEP_RESEARCH</span></td><td class="num">6.0s</td><td class="num">20</td><td class="num">10,000</td><td>forced on (<code>/think</code>)</td></tr>
+    </tbody>
+  </table></div>
+  <p>"Thinking" here means a literal suffix — <code>/no_think</code> or <code>/think</code> — appended to the last user message, which only the Qwen-family providers (Cerebras Qwen, offline Qwen, MLX Phi-4) actually honor. Everyone else ignores it silently.</p>
+</section>
+
+<!-- ============================================================ -->
+<section id="providers">
+  <div class="sec-head"><span class="sec-num">§05</span><h2>Provider selection &amp; fallback</h2></div>
+  <p class="lead-fact">Once intent is known, <code>select_provider()</code> walks an ordered candidate list — a different list per intent — and picks the first provider that has an API key, fits the context window, and is both under its rate limit and its circuit breaker is closed. If a call fails mid-stream, the router doesn't give up: it walks the <i>entire</i> fallback chain, live, inside the same request.</p>
+
+  <div class="panel">
+    <span class="cap">Fig. 5 — Router.stream()</span>
+    <div class="diagram-scroll">
+<pre class="mermaid">
+flowchart TD
+  S["Router.stream(query, messages,\nthinking_budget, max_tokens)"] --> RI["re-classify intent\n— independent of the engine's earlier pass,\nused only for provider routing"]
+  RI --> OV{"provider_override given?\n(from a !debate / !council llm_fn)"}
+  OV -->|"yes, has key & healthy"| PICK["use the override"]
+  OV -->|"no, or unhealthy"| SEL["select_provider(intent)\nfirst candidate with: API key present\n+ fits context + rate-limit budget free\n+ circuit breaker closed"]
+  SEL --> PICK
+  PICK --> THINK["_apply_thinking_budget()\nappends /no_think or /think\n— Qwen-family providers only"]
+  THINK --> CACHE{"identical request\nin the latency cache?"}
+  CACHE -->|"hit"| CACHED["replay cached text in\n192-char slices — no LLM call, no rate limit spent"]
+  CACHE -->|"miss"| FIT["_fit_max_tokens()\nclamp output to the provider's context window"]
+  FIT --> CONSUME["limiter.consume() —\nreserve an RPM slot before calling"]
+  CONSUME --> CALL["chat_completion()\nOpenAI-compatible client, OR Gemini SSE"]
+  CALL --> OK{"stream finished cleanly?\nno idle-timeout, no exception"}
+  OK -->|"yes"| SUCC["limiter records actual tokens,\nlimiter.success() resets failure count,\ncache the response, done"]
+  OK -->|"no"| FAIL["limiter.failure() —\nincrements the circuit-breaker counter"]
+  FAIL --> NEXT["walk fallback candidates:\nintent list + general chain + long-context list,\nfailed provider excluded, deduped"]
+  NEXT --> CALL
+  NEXT --> EXH{"every candidate\nexhausted?"}
+  EXH -->|"yes"| SENT["yield: 'All AI providers are\ncurrently unavailable...'"]
+</pre>
+    </div>
+  </div>
+
+  <h3>5.1 — The candidate lists (abridged)</h3>
+  <div class="tbl-wrap"><table>
+    <thead><tr><th>Intent</th><th>Primary</th><th>then falls back through</th></tr></thead>
+    <tbody>
+      <tr><td>CONVERSATION</td><td class="mono">cerebras_qwen</td><td class="mono">groq_llama_8b → together_fast → hyperbolic → novita → fireworks → mistral_small → chutes → gemini_flash → offline_qwen</td></tr>
+      <tr><td>CODE</td><td class="mono">together_code<br/><span class="mono" style="color:var(--ink-faint)">Qwen2.5-Coder-32B</span></td><td class="mono">cerebras_large → groq_kimi (Kimi K2) → deepseek_v3 → hyperbolic → fireworks → mistral_small → novita → gemini_flash → gemma3_27b → offline_qwen</td></tr>
+      <tr><td>SCIENCE</td><td class="mono">cerebras_large</td><td class="mono">sambanova_qwen → deepseek_v3 → together_large → fireworks_large → hyperbolic → mistral_large → groq_llama → novita_qwen → gemini_flash → gemma3_27b → offline_qwen</td></tr>
+      <tr><td>MATH</td><td class="mono">deepseek_r1</td><td class="mono">sambanova_deepseek → hyperbolic_qwq → openrouter_qwen → cerebras_large → deepseek_v3 → together_large → fireworks_large → mistral_large → gemini_flash → gemma3_27b → gemini_vision → offline_qwen</td></tr>
+      <tr><td>VISION</td><td class="mono">gemini_vision only</td><td>—</td></tr>
+    </tbody>
+  </table></div>
+  <p>Every call also reserves a slot against a per-provider limiter <i>before</i> the request goes out, and records real token usage after — pessimistic accounting so a burst of concurrent requests can't blow past the RPM ceiling in the gap between check and call.</p>
+
+  <h3>5.2 — Rate limiter: sliding window, not a bucket</h3>
+  <p>Despite the "token bucket" name in the README, the actual implementation in <span class="filechip">inference/rate_limiter.py</span> is a sliding-window log: every request and token count gets a timestamp in a deque, and anything older than 60 seconds is pruned on each check. Three independent gates have to all pass for a provider to be usable:</p>
+  <div class="panel">
+    <span class="cap">Fig. 6 — circuit breaker states</span>
+    <div class="diagram-scroll">
+<pre class="mermaid">
+stateDiagram-v2
+  [*] --> Closed
+  Closed --> Closed : success() resets\nfailure counter to 0
+  Closed --> Open : 6th consecutive\nfailure() call
+  Open --> Open : requests blocked,\nis_healthy() = false
+  Open --> Closed : 60s cooldown elapses\n(self-healing, logs "CLOSED")
+</pre>
+    </div>
+  </div>
+  <div class="tbl-wrap"><table>
+    <thead><tr><th>Gate</th><th>Threshold</th><th>Effect</th></tr></thead>
+    <tbody>
+      <tr><td>RPM / TPM window</td><td class="num">trailing 60s</td><td>provider skipped this request, not disabled</td></tr>
+      <tr><td>Circuit breaker</td><td class="num">6 consecutive failures</td><td>60s hard lockout, then auto-resets</td></tr>
+      <tr><td>Daily budget</td><td class="num">90% of daily cap used</td><td>provider locked out until the 24h rolling window resets</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<!-- ============================================================ -->
+<section id="retrieval">
+  <div class="sec-head"><span class="sec-num">§06</span><h2>Retrieval pipeline</h2></div>
+  <p class="lead-fact">REFLEX retrieval is a single dense search over your own conversation memory — nothing more. COGNITION and DEEP_RESEARCH both run a real hybrid pipeline; DEEP_RESEARCH's "local" leg is literally a nested COGNITION call, then adds seven more sources on top.</p>
+
+  <div class="panel">
+    <span class="cap">Fig. 7 — retrieve(query, tier, top_k)</span>
+    <div class="diagram-scroll">
+<pre class="mermaid">
+flowchart TD
+  Q["retrieve(query, tier, top_k)"] --> R{"tier?"}
+  R -->|"REFLEX"| RF["_reflex_retrieve()\nsingle dense search over episodic_memory\nno LLM, no external calls"]
+  R -->|"COGNITION"| C1
+  R -->|"COGNITION"| C2
+  R -->|"DEEP_RESEARCH"| D1
+
+  C1["parallel: HyDE expand ·\nexternal source router ·\nConceptNet · Semantic Scholar"] --> C3
+  C2["local: dense research_kb top-50\n+ sparse BM25 top-50\n+ dense episodic_memory top-20"] --> C3
+  C3["HyDE-anchor dense searches +\nknowledge-graph term expansion"] --> C4
+  C4["_crag_score(): cosine similarity\nof query vs top-5 chunk embeddings\n— NOT a separate verification module"] --> C5{"score"}
+  C5 -->|"< 0.15"| C6["discard local:\nKB/sparse → 0.2–0.3×, external/S2 → 1.3×"]
+  C5 -->|"0.15 – 0.25"| C7["mild reweight:\nlocal 0.6–0.8×, external/S2 1.1×"]
+  C5 -->|"≥ 0.25"| C8["no adjustment"]
+  C6 --> C9
+  C7 --> C9
+  C8 --> C9["adaptive_rrf_merge()\nReciprocal Rank Fusion, k=60,\nweights tuned by intent — §6.2"]
+  C9 --> C10["rerank() — bge-reranker-v2-m3\ntop 15 candidates scored"]
+
+  D1["8 parallel legs: nested COGNITION pass ·\nHyDE + step-back + query2doc ·\nexternal router · SearXNG · Tavily · Exa ·\nSemantic Scholar · NewsAPI*"] --> D2
+  D2["*NewsAPI fires only if the query has\na time-signal word: latest / today / 2026 ...\nsame two-tier CRAG reweighting, stronger web boost"] --> D3
+  D3["adaptive_rrf_merge(top_n=150)"] --> D4["rerank() — top 50 candidates scored,\nruns synchronously (briefly blocks the event loop)"]
+</pre>
+    </div>
+  </div>
+
+  <h3>6.1 — CRAG is a heuristic, not a checkpoint</h3>
+  <p><code>_crag_score()</code> is pure embedding cosine similarity between the query and the top five chunks — no LLM judgment, no separate verification pass. It exists purely to answer "do we already have decent local coverage?" and adjust fusion weights toward the web when the answer is no. The file <span class="filechip">retrieval/evidence_audit.py</span> sounds like it belongs here but doesn't — it's a completely separate, post-generation module that scores the LLM's <i>finished answer</i> for grounded citations, called from <code>conversation/engine.py</code> after generation. See <a href="#corrections">§13</a>.</p>
+
+  <h3>6.2 — Fusion weights bend to intent</h3>
+  <p><code>adaptive_rrf_merge()</code> starts from a base weight per source (KB dense 1.00, KB sparse 0.90, memory 0.60, external 0.85, Semantic Scholar 1.10, web/Tavily 0.75...) and then reshapes it by <code>classify_intent()</code>: CODE boosts sparse/keyword matching and slashes Exa/Semantic Scholar; CONVERSATION cuts every external source hard (down to 0.2–0.4×) and leans on memory instead; SCIENCE and MATH both lean into Semantic Scholar.</p>
+</section>
+
+<!-- ============================================================ -->
+<section id="memory">
+  <div class="sec-head"><span class="sec-num">§07</span><h2>Episodic memory — EDUs</h2></div>
+  <p class="lead-fact">Instead of summarizing a conversation, Jarvis asks the LLM to self-report atomic facts after every substantial answer — Elementary Discourse Units, or EDUs — and stores each one as its own ChromaDB record with an explicit, computable decay.</p>
+
+  <div class="panel">
+    <span class="cap">Fig. 8 — EDU lifecycle</span>
+    <div class="diagram-scroll">
+<pre class="mermaid">
+flowchart LR
+  A["_build_system_prompt() appends\nEDU_SUFFIX — only if tier ≠ REFLEX\nand intent ≠ CONVERSATION"] --> B["LLM emits answer text, then an\nHTML-comment JSON block of 1–5 EDUs"]
+  B --> C["response streamed to user;\nblock stripped before display"]
+  C --> D["asyncio.create_task(_store_edus_async())\nfires after the stream ends — non-blocking"]
+  D --> E["extract_edus_from_response()\nregex + json.loads"]
+  E --> F["store_edus() → upsert into ChromaDB\ncollection 'episodic_memory'\nid = edu_&lcub;timestamp&rcub;_&lcub;uuid8&rcub;"]
+  F --> G["next turn: recall(query)\ndense search × decay weight"]
+  G --> H["weight = 0.7·e^(−0.01·age_days)\n+ 0.3·min(access_count/10, 1)"]
+  H --> I["format_for_context()\ninjected into the next system prompt"]
+  I -. access_count += 1\non every recalled EDU .-> F
+</pre>
+    </div>
+  </div>
+
+  <div class="note">
+    <span class="note-label">Corrected formula</span>
+    <p>The commonly-quoted <code>weight(t) = confidence × e^(−λ·age)</code> isn't quite what the code does. <code>confidence</code> is a hard filter — anything below 0.3 is excluded before scoring ever happens — not a multiplier inside the decay curve. The actual decay blend is 70% recency, 30% normalized recall-frequency, and confidence never re-enters after the initial cutoff.</p>
+  </div>
+
+  <h3>7.1 — What's stored per EDU</h3>
+  <div class="tbl-wrap"><table>
+    <thead><tr><th>Field</th><th>Meaning</th></tr></thead>
+    <tbody>
+      <tr><td class="mono">type</td><td>fact · decision · preference · question · contradiction · plan</td></tr>
+      <tr><td class="mono">entities</td><td>named entities the LLM tagged, used for recall boosting</td></tr>
+      <tr><td class="mono">confidence</td><td>0–1, hard filter only (see above)</td></tr>
+      <tr><td class="mono">supersedes</td><td>an EDU id the model claims this replaces — <b>written, never read</b> by any code path</td></tr>
+      <tr><td class="mono">access_count</td><td>incremented every time <code>recall()</code> returns this EDU</td></tr>
+    </tbody>
+  </table></div>
+  <p>"Contradiction detection" exists as a function, but it's a similarity filter, not a checker: it dense-searches for existing EDUs with cosine similarity above 0.90 to a new one and flags them for downstream review. Nothing calls this automatically inside the live turn — it's a utility other code can opt into.</p>
+</section>
+
+<!-- ============================================================ -->
+<section id="graphs">
+  <div class="sec-head"><span class="sec-num">§08</span><h2>The two knowledge graphs</h2></div>
+  <p class="lead-fact">This is the single biggest surprise in the codebase: there are <b>two independent graph implementations</b> that share nothing but a similar persistence filename. One is queried live, inside retrieval, on every COGNITION/DEEP_RESEARCH call. The other is populated at ingest time and only ever read for system-prompt context, after retrieval is already done.</p>
+
+  <div class="panel">
+    <span class="cap">Fig. 9 — retrieval/knowledge_graph.py vs. memory/lightrag.py</span>
+    <div class="diagram-scroll">
+<pre class="mermaid">
+flowchart TD
+  subgraph G1["retrieval/knowledge_graph.py — co-occurrence graph"]
+    direction TB
+    K1["extract_entities(): regex —\nALLCAPS abbreviations + capitalized phrases"] --> K2["add_entities(): every entity pair that\nco-occurs in a chunk gets +1.0 edge weight"]
+    K2 --> K3["build_graph_from_kb()\nmanual/offline build over research_kb\nlevel-1 summaries — not auto-triggered"]
+    K3 --> K4["expand_query_with_graph()\ncalled LIVE inside _cognition_retrieve\nand _deep_retrieve"]
+  end
+  subgraph G2["memory/lightrag.py — LightRAG-style graph"]
+    direction TB
+    L1["add_text() at ingest time —\nevery PDF/Markdown ingestion triggers this"] --> L2["NetworkX DiGraph:\ntyped Entities + Relations"]
+    L2 --> L3["greedy_modularity_communities()\n— NOT Fiedler / spectral clustering"]
+    L3 --> L4["hybrid_query(): local BFS neighborhood\n+ global community summaries, concatenated\n(not RRF, despite the docstring)"]
+    L4 --> L5["format_for_prompt()\ncalled from conversation/engine.py,\nAFTER retrieval — prompt context only"]
+  end
+  K4 -. "the one place these systems touch:\nco-occurrence terms seed the LightRAG query" .-> L5
+</pre>
+    </div>
+  </div>
+
+  <div class="note">
+    <span class="note-label">Corrected claim</span>
+    <p>Neither graph does Fiedler / spectral clustering. LightRAG uses NetworkX's greedy modularity community detection instead. The actual Laplacian-eigenvalue "Fiedler" code in this codebase lives in <code>agents/graph_intelligence.py::spectral_modules()</code> — a completely unrelated subsystem that clusters <i>source code repositories</i> into module boundaries, with no connection to research memory at all.</p>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section id="agents">
+  <div class="sec-head"><span class="sec-num">§09</span><h2>Debate &amp; agent commands</h2></div>
+  <p class="lead-fact"><code>!debate &lt;type&gt; &lt;topic&gt;</code> runs three role-played debaters concurrently for each of two rounds, then a moderator synthesizes a confidence-weighted verdict.</p>
+
+  <div class="panel">
+    <span class="cap">Fig. 10 — debate sequence</span>
+    <div class="diagram-scroll">
+<pre class="mermaid">
+sequenceDiagram
+  participant U as User
+  participant E as ConversationEngine
+  participant O as DebateOrchestrator
+  participant D as 3 debaters (parallel)
+  participant M as Moderator — gemma3_27b, temp 0.25
+  U->>E: "!debate technical &lt;topic&gt;"
+  E->>O: debate(topic, debate_type, rounds=2)
+  loop 2 rounds
+    O->>D: run all 3 debaters concurrently
+    D-->>O: Argument(role, round, content)
+    O-->>U: think_step status event, per argument
+  end
+  O->>M: synthesize(all arguments, 3200-char cap)
+  M-->>O: JSON — strongest_arguments, key_tensions,\nsynthesis, verdict, confidence
+  O-->>E: DebateResult
+  E-->>U: format_markdown(result)
+</pre>
+    </div>
+  </div>
+
+  <h3>9.1 — The four archetypes</h3>
+  <div class="tbl-wrap"><table>
+    <thead><tr><th>Type</th><th>Roles</th></tr></thead>
+    <tbody>
+      <tr><td>technical</td><td>Advocate · Skeptic · Pragmatist</td></tr>
+      <tr><td>research</td><td>Theorist · Empiricist · Critic</td></tr>
+      <tr><td>business</td><td>Optimist · Pessimist · Analyst</td></tr>
+      <tr><td>prediction</td><td>Bull · Bear · Bayesian</td></tr>
+    </tbody>
+  </table></div>
+
+  <div class="note">
+    <span class="note-label">Two more things worth knowing</span>
+    <p><b>1.</b> <code>agents/orchestration.py</code> is not "multi-agent consensus" — it's a DAG/batch executor for multi-file coding projects (PLANNING → FOUNDATION → IMPLEMENTATION → INTEGRATION → TESTING → VERIFICATION). The real weighted-consensus logic lives in <code>agents/connectors.py::PredictionEngine</code>, behind <code>!predict</code>.</p>
+    <p><b>2.</b> <code>agents/sub_agents.py</code> defines six well-built specialist agents (Research, Architect, Code, Review, Math, Data/Doc) with a real code-execution sandbox loop — but nothing outside its own module instantiates it. It's fully wired internally and completely disconnected from the live chat path.</p>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section id="voice">
+  <div class="sec-head"><span class="sec-num">§10</span><h2>Voice &amp; vision</h2></div>
+  <p class="lead-fact">Voice mode re-enters the exact same <code>stream_response()</code> pipeline as the web UI — there's no separate "voice logic," just a different front door.</p>
+  <div class="panel">
+    <span class="cap">Fig. 11 — perception chain</span>
+    <div class="diagram-scroll">
+<pre class="mermaid">
+flowchart LR
+  MIC["sounddevice mic stream"] --> VAD["Silero VAD\nend-of-turn detection"]
+  VAD --> WAV["WAV bytes, 16kHz PCM16"]
+  WAV --> STT1{"Groq Whisper"}
+  STT1 -->|fail| STT2{"Deepgram Nova-3"}
+  STT2 -->|fail| STT3["whisper.cpp offline\nlocal binary, 30s timeout"]
+  STT1 -->|ok| TXT["transcribed text"]
+  STT2 -->|ok| TXT
+  STT3 --> TXT
+  TXT --> PU["engine.process_utterance(text)"]
+  PU --> SR["stream_response()\nsame pipeline as web /ws and /query"]
+  SR --> TTS["TTSPlayer.speak()\nKokoro-82M, sentence by sentence"]
+
+  CAM["⌥S hotkey, or /scan upload"] --> VIS["vision.describe_image()\nGemini 2.5 Pro"]
+  VIS --> NOTE["scan_and_save()\nwrites a Markdown note into Obsidian"]
+</pre>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section id="nightly">
+  <div class="sec-head"><span class="sec-num">§11</span><h2>Ingestion &amp; nightly pipeline</h2></div>
+  <p class="lead-fact">Dropping a file into the Obsidian vault, or the 2 AM launchd job, both funnel into the same ingestion primitives: chunk, embed, upsert into ChromaDB, index into BM25, and update the LightRAG graph. Re-ingesting the same file is safe — chunk IDs are deterministic (<code>md5(source)</code>-derived), so a re-run overwrites in place instead of duplicating.</p>
+
+  <div class="panel">
+    <span class="cap">Fig. 12 — the 7 nightly jobs, in real execution order</span>
+    <div class="diagram-scroll">
+<pre class="mermaid">
+flowchart TD
+  T["launchd trigger, 2 AM daily —\nsequential; one job failing\ndoesn't abort the rest"] --> J1
+  J1["Job 1 — Memory Consolidation\napply_temporal_decay() always;\nSundays: weekly procedural-memory update"] --> J2
+  J2["Job 2 — Academic Discovery\nSemantic Scholar + OpenAlex → enrich via\nCrossRef retraction check + Unpaywall OA\n→ RAPTOR summarization → build knowledge graph"] --> J3
+  J3["Job 3 — Web Corpus Delta\nGDELT + Common Crawl news\nMinHash-deduped against prior runs"] --> J4
+  J4["Job 4 — World Intelligence\nHuggingFace + GitHub trending +\nPapers-with-Code + bioRxiv, in parallel"] --> J5
+  J5["Job 5 — Daily Digest\nwrites a Markdown summary\nto the Obsidian daily note"] --> J6
+  J6["Job 6 — Quality Metrics\nwrites kb_chunks / edu_count\nto a SQLite metrics table"] --> J7
+  J7["Job 7 — SimRAG + self-improvement\nSundays: sample EDUs, re-retrieve,\nmeasure failure rate;\nalways: optimize_prompts() heartbeat"]
+</pre>
+    </div>
+  </div>
+  <p>Note what's <i>not</i> here: NewsAPI (the README's Job 3 candidate) isn't used by the nightly pipeline at all — GDELT and Common Crawl cover that role instead. Unpaywall isn't a standalone job; it's nested inside Job 2's paper-enrichment step. And the Obsidian watcher isn't one of the seven — it's a separate, always-on background thread started directly from <code>main.py</code>, running continuously rather than once a night.</p>
+</section>
+
+<!-- ============================================================ -->
+<section id="webui">
+  <div class="sec-head"><span class="sec-num">§12</span><h2>Web UI &amp; endpoints</h2></div>
+  <p class="lead-fact">FastAPI serves everything from one process on port 8765: the chat UI, a websocket for streaming chat, a second websocket for an autonomous coding agent, and a REST surface for iPhone Shortcuts and the nightly pipeline's own consumers.</p>
+
+  <div class="panel">
+    <span class="cap">Fig. 13 — /ws/agent, the code-as-action loop</span>
+    <div class="diagram-scroll">
+<pre class="mermaid">
+sequenceDiagram
+  participant C as Browser client
+  participant WS as /ws/agent
+  participant SR as Strategy — e.g. "solo"
+  participant AL as MinimalAgentLoop
+  C->>WS: agent_run &#123;task, project_path, strategy&#125;
+  WS->>WS: git preflight — branch, dirty file count
+  WS-->>C: agent_start
+  WS->>SR: get_agent_strategy(name)(StrategyContext)
+  loop iterations, until TASK_COMPLETE or limit
+    SR->>AL: LLM call → tool / code execution
+    AL-->>WS: agent_event, forwarded status
+    WS-->>C: agent_event
+  end
+  SR-->>WS: result — summary, tool_count, success_rate
+  WS-->>C: agent_done
+</pre>
+    </div>
+  </div>
+
+  <h3>12.1 — REST surface (selected)</h3>
+  <div class="tbl-wrap"><table>
+    <thead><tr><th>Route</th><th>Does</th></tr></thead>
+    <tbody>
+      <tr><td class="mono">POST /query</td><td>form field <code>text</code>; drains <code>stream_response()</code> into one string — the iPhone Shortcuts endpoint</td></tr>
+      <tr><td class="mono">POST /scan</td><td>uploaded image → Gemini vision description → saved as an Obsidian note</td></tr>
+      <tr><td class="mono">POST /ingest</td><td>uploaded PDF/text → chunked and indexed into KB</td></tr>
+      <tr><td class="mono">POST /generate/podcast</td><td>delegates to <code>generation.podcast</code>, using the shared router</td></tr>
+      <tr><td class="mono">GET /status</td><td>STT availability, KB stats, live rate-limiter status per provider</td></tr>
+      <tr><td class="mono">GET /memory</td><td>recent EDUs — text, type, date, recall score</td></tr>
+      <tr><td class="mono">POST /openclaw/webhook</td><td>Telegram/Discord/WhatsApp/Slack bridge — same <code>stream_response()</code>, EDU block stripped before reply</td></tr>
+    </tbody>
+  </table></div>
+  <p>This matches what we saw when we ran it: <code>curl -X POST /query -F "text=..."</code> returned <code>&#123;"response": "Yes, I am working."&#125;</code> — that request drained the exact <code>stream_response()</code> pipeline traced above, tier-classified, retrieval-attempted, routed through a live provider, and streamed back as one string.</p>
+</section>
+
+<!-- ============================================================ -->
+<section id="corrections">
+  <div class="sec-head"><span class="sec-num">§13</span><h2>Code vs. docs — corrections</h2></div>
+  <p class="lead-fact">Everything above was traced from the running source, not the README. Where the two disagreed, the code won. Collected here in one place:</p>
+
+  <div class="tbl-wrap"><table>
+    <thead><tr><th>Claim</th><th>What the code actually does</th></tr></thead>
+    <tbody>
+      <tr><td>"Rate limiting uses token buckets"</td><td>Sliding-window request/token log, pruned every check — not a discrete bucket refill</td></tr>
+      <tr><td>"Circuit breaker: 3 failures → 5min cooldown"</td><td>Now 6 consecutive failures → 60s cooldown, per an in-code comment noting the threshold was loosened</td></tr>
+      <tr><td>"EDU decay: confidence × e^(−λ·age)"</td><td>Decay is 70% recency + 30% recall-frequency; confidence is a hard pre-filter, not part of the curve</td></tr>
+      <tr><td>"Matryoshka 2-phase embedding"</td><td>True Matryoshka truncation exists as dead code, never called. The live "2-phase" behavior is HNSW over-fetch-then-resort, no dimensionality reduction</td></tr>
+      <tr><td>"Knowledge graph uses Fiedler spectral clustering"</td><td>Uses greedy modularity community detection. Real Fiedler/spectral code exists but clusters code repositories, unrelated to memory</td></tr>
+      <tr><td>"CRAG verification" as a pipeline stage</td><td><code>_crag_score()</code> is a cosine-similarity heuristic living inside <code>retrieval/engine.py</code> that only reweights fusion — <code>evidence_audit.py</code> is a separate, post-generation citation auditor</td></tr>
+      <tr><td>"7 nightly jobs" incl. NewsAPI, Unpaywall, Obsidian watcher</td><td>Nightly uses GDELT + Common Crawl, not NewsAPI. Unpaywall is nested inside Job 2. The Obsidian watcher is a separate always-on thread, not a nightly job</td></tr>
+      <tr><td>"6 specialist sub-agents" (docstring says 7)</td><td><code>AGENT_CONFIGS</code> defines exactly 6, and the whole module is unwired — nothing outside itself instantiates it</td></tr>
+      <tr><td>"orchestration.py — multi-agent consensus"</td><td>It's a DAG/batch project executor. Real weighted consensus lives in <code>connectors.py::PredictionEngine</code></td></tr>
+      <tr><td>"Moderator uses Gemma 3-27B"</td><td>Code-symbol name still says <code>gemma3_27b</code>, but that provider key now points at model id <code>gemma-4-31b-it</code> — a silent model swap behind an unchanged name</td></tr>
+      <tr><td>EDU <code>supersedes</code> field</td><td>Written by the LLM at extraction time; no code anywhere reads or enforces it</td></tr>
+      <tr><td><code>retrieve_with_agentic_fallback</code>'s REFLEX skip guard</td><td>Compares an enum to the string <code>"QueryTier.REFLEX"</code> — always false, so the guard never fires (dead code)</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<footer>
+  Traced from <code>/Users/ishaanmajumdar/Desktop/ro/jarvis/</code> — main.py, conversation/engine.py, inference/router.py, inference/providers.py, inference/rate_limiter.py, retrieval/*, memory/*, agents/*, perception/*, pipeline/*, output/*, config.py.
+</footer>
+
+</main>
+</div>
+
+<script>
+(function(){
+  var links = Array.prototype.slice.call(document.querySelectorAll('nav.toc a'));
+  var sections = links.map(function(a){ return document.querySelector(a.getAttribute('href')); }).filter(Boolean);
+  if (!('IntersectionObserver' in window) || !sections.length) return;
+  var map = {};
+  sections.forEach(function(sec, i){ map[sec.id] = links[i]; });
+  var obs = new IntersectionObserver(function(entries){
+    entries.forEach(function(entry){
+      var link = map[entry.target.id];
+      if (!link) return;
+      if (entry.isIntersecting) {
+        links.forEach(function(l){ l.classList.remove('active'); });
+        link.classList.add('active');
+      }
+    });
+  }, { rootMargin: '-10% 0px -75% 0px', threshold: 0 });
+  sections.forEach(function(sec){ obs.observe(sec); });
+})();
+</script>

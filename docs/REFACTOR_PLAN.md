@@ -1,0 +1,323 @@
+# Jarvis: Making the Chat Path Impeccable
+
+**Working plan — August 2026**
+
+Consolidated from a code audit of the live system, two external critiques (partly wrong), and cross-domain research. The goal for this pass is one thing: **beat frontier chat models on time-to-first-token while doing strictly more work than they do.** Voice is deferred.
+
+> Every line number in this document was verified against the code on 2026-08-11. Timings are configured ceilings read from source, **not measured medians** — step 00 replaces them with real numbers.
+
+| | |
+|---|---|
+| TTFT today · COGNITION | **4–6 s** |
+| TTFT today · cold start | **+ up to 18 s** (race, see step 02) |
+| Target | **150–500 ms** |
+| Bar to beat (ChatGPT/Claude) | 300–800 ms |
+
+---
+
+## 0. The real diagnosis: unconnected engineering
+
+Before the details — this is the pattern that actually explains the codebase, and it is not "over-engineering."
+
+**Working subsystems are repeatedly built, exported, and never called.**
+
+| Subsystem | LOC | Status |
+|---|---|---|
+| `ConnectionPool` (`agents/optimization/latency.py:126`) | ~48 | Fully implemented, instantiated at `:173`, exported — **never called anywhere** |
+| `RequestPrefetcher` (`latency.py:368`) | ~38 | Instantiated at `:406`, exported — **never called** |
+| `StreamingOptimizer` (`latency.py:298`) | ~64 | Instantiated at `:362`, exported — **never called** |
+| `ProviderHealthMonitor` (`latency.py:227`) | ~70 | Exported — **never called** (duplicates `rate_limiter.py`'s circuit breaker) |
+| `jarvis_enhanced/` | 5,177 | Compiles, three modules smoke-tested — **zero references from live code** |
+| `rrf_merge` in agentic re-retrieval | — | Broken import, **has never run** |
+| `analyze_async` in strategy layer | — | Method doesn't exist, **has never run** |
+
+That's roughly 5,400 LOC of built-and-disconnected work, plus two dead code paths. **The system's problem is not that it does too much — it is that a large fraction of what it does was never plugged in, and nothing measures whether it is.**
+
+This directly changes the plan: **before building anything, check whether it already exists unwired.** Two steps below were rewritten after discovering exactly that.
+
+---
+
+## 1. Correct the record first
+
+Both critique documents contained confident, specific claims that are false. Acting on them literally would break the running system.
+
+### ⛔ DO NOT EXECUTE
+
+**Deleting `memory/lightrag.py` as "orphaned dead code" breaks startup and ingestion.**
+
+It is read at query time — `conversation/engine.py:939` calls `kg.format_for_prompt()` and injects the result into the prompt — and it is also called from `main.py:85`, `pipeline/ingestion.py:66,105`, `pipeline/meetings.py:298`, and `agents/connectors.py:1058`. The claim appeared in **both** documents. It is wrong.
+
+### Verified claims
+
+| Claim | Status | Ground truth |
+|---|---|---|
+| `from fusion import rrf_merge` crash bug | **CONFIRMED** | `retrieval/engine.py:571`. Reproduced. |
+| Confidence formula is hand-tuned magic numbers | **CONFIRMED** | `retrieval/evidence_audit.py:260–266`. Constants match exactly. |
+| Router is keyword + length only | **CONFIRMED** | `inference/router.py:165` (`classify_tier`). |
+| God objects | **CONFIRMED** | `web_ui.py` 6,008 LOC · `conversation/engine.py` 2,256 · `agents/` 34 flat files · 42,260 total. |
+| SM-2 spaced repetition in use | **CONFIRMED** | `memory/concept_tracker.py:4,34–38`. FSRS is a drop-in replacement. |
+| No CI anywhere | **CONFIRMED** | No `.github/` at repo root or in `jarvis/`. Only `tests/test_smoke.py` (861 LOC, has run). |
+| LightRAG is orphaned | **REFUTED** | Read at query time, called from five modules. |
+| Providers are hardcoded; build a pool | **REFUTED** | ~24 provider configs, token buckets, circuit breaker, daily budget, dynamic fallback chains. |
+| HyDE is always-on | **REFUTED** | Tier-adaptive. COGNITION uses 1 of 4 (`retrieval/engine.py:118`); all 4 only at DEEP (`:237`). |
+| `jarvis_enhanced` has "198+ personas" | **DIFFERS** | **45.** Live has **52**. 28 overlap; a straight swap loses **24** (Euler, Gauss, Riemann, Hilbert, Ramanujan, Dirac, Planck, Kahneman, Curie, Kepler…). Net new: 17. |
+| 45 source connectors | **DIFFERS** | **51** `async def fetch_*` in `pipeline/sources/clients.py`. |
+| Ablation harness exists but unrun | **DIFFERS** | True, but at repo root beside `jarvis/`, not inside. 411 LOC, zero results on disk. |
+| `test_day1.py` smoke test | **DIFFERS** | Does not exist anywhere. |
+
+---
+
+## 2. Latent bugs — fix before anything else
+
+### Bug 1 — Broken import in agentic re-retrieval
+`retrieval/engine.py:571`
+```python
+from fusion import rrf_merge            # ✗ ModuleNotFoundError
+from retrieval.fusion import rrf_merge  # ✓
+```
+Only `jarvis/` is on `sys.path`. Raises at *call* time, not import time. Verified by reproduction.
+
+### Bug 2 — Missing method in the enhanced strategy layer
+`jarvis_enhanced/agents/pantheon_v2.py:654` calls `self.strategy.analyze_async(...)` — **not defined anywhere**. `AncientWisdomStrategyEngine` exposes only sync methods. Fires when `include_strategy=True`.
+
+### Bug 3 — Silent-stub fallback (fix on integration)
+Every dependency in `pantheon_v2.py` loads behind `except ImportError: return stub`, returning empty dicts and no-op lambdas. A botched integration yields an empty pantheon producing plausible garbage. **Make it fail loud before wiring.**
+
+### Bug 4 — `SemanticCache` is not semantic
+`agents/optimization/latency.py:48` — class name and docstring both claim "semantic similarity, not exact match." The actual key (`:61–65`) is `sha256(lowercased.strip())`. **It is an exact-match cache.** No embeddings, no threshold. It *is* live (wired at `inference/router.py:611,624`), so behaviour is correct — only the name lies. Renaming it, or making it real, is step 06.
+
+---
+
+## 3. Where the time actually goes
+
+Everything from `conversation/engine.py:654` to the LLM stream call at **line 1027** is **strictly serial**. (Line 1025 is the `emit_think_step("→","generating")` status emit; the real call is `async for chunk in self._router.stream(...)` at 1027.)
+
+```
+COGNITION time-to-first-token (worst case, warm)
+
+├──────── retrieval 3.0s ────────┤─0.4─┤──── LightRAG 2.0s ────┤─ LLM 0.5s ─┤
+                                  mem
+0s                              3.0s  3.4s                   5.4s        5.9s
+```
+
+| Stage | Budget | Location |
+|---|---|---|
+| Cold-start warmup gate | up to **18.0 s** | `engine.py:807` (`MODEL_WAIT_S`) |
+| Retrieval — COGNITION | 3.0 s | `engine.py:787` (`_RETRIEVAL_TIMEOUT`) |
+| ↳ HyDE (remote LLM round trip) | cap 3.0 s | `retrieval/engine.py:118` |
+| ↳ Cross-encoder rerank (`input_n=15`) | 100–300 ms | `retrieval/engine.py:192` |
+| ↳ External source fan-out | inside budget | **new TLS handshake per source — see step 01b** |
+| Memory recall — **blocks event loop** | 200–400 ms | `engine.py:919` |
+| LightRAG | 2.0 s | `engine.py:939` |
+| Multi-hop — DEEP only | 10.0 s | `engine.py:858` |
+| LLM stream call | 300–800 ms | `engine.py:1027` |
+
+Retrieval query is truncated to **80 words** (`engine.py:798`, `_RETRIEVAL_QUERY_MAX_WORDS`) — relevant to the prefetch cache key in step 03.
+
+### Six structural problems
+
+1. **Retrieval is a hard barrier before token 1.** Everything else is detail.
+2. **Independent work runs serially.** Retrieval → memory → LightRAG don't depend on each other. `gather` turns `3.0 + 0.4 + 2.0` into `max(...)`. **~2.4 s free.**
+3. **The parallelism is partly fake.** `dense_search`/`sparse_search` at `retrieval/engine.py:132–134` and `_memory_recall_bundle` at `engine.py:919` (plain `def`, called bare) are **sync calls inside async functions**. While they hold the loop, the `create_task`'d HyDE/external/S2 work *cannot progress*.
+4. **No HTTP connection reuse.** 64 `aiohttp.ClientSession()` instantiations, **48 in `clients.py` alone**, each created per-request inside `async with`. Every external source fetch pays a fresh TCP + TLS handshake. aiohttp's own docs advise one session per application.
+5. **HyDE is a remote LLM call on the critical path** — to improve a query, before retrieval, in order to call another LLM. RAGSmith (arXiv:2511.01386) finds its value mixed and domain-dependent.
+6. **Cold-start gate can block 18 s** — a race, not a missing warm-up. See step 02.
+
+### Verified clean (checked, no action needed)
+
+- **Streaming is genuinely incremental.** `router.stream` yields at `:720, :749, :800`; cached replay chunks at 192 chars (`:733, :785`). Not buffered.
+- **No blocking sleeps in async paths.** `time.sleep` appears only at `main.py:168, 260`, both inside dedicated daemon threads.
+- **Dead-key sources short-circuit cleanly.** Pattern is `if not api_key: return []` — no wasted latency on unconfigured connectors.
+
+---
+
+## 4. Config and model problems
+
+### Dead / missing keys
+`GEMINI_API_KEY` is **EMPTY**. That kills six `MODELS` entries: `gemini_pro`, `gemini_flash_lite`, and all four `gemma3_*`. Config comments describe Gemma as the *"fast reflex"* tier and *"primary workhorse"* — **that entire tier is non-functional.**
+
+`GROQ_API_KEY` is **SET**, but `config.py:91` comments `# KEY EXPIRED, update GROQ_API_KEY`. Either the comment is stale or the key is invalid. Needs a live probe — Groq matters because its TTFT is among the best available.
+
+Also empty (all optional source keys, all guarded): `CORE_API_KEY`, `GITHUB_TOKEN`, `WOLFRAM_APP_ID`, `FRED_API_KEY`, `NEWSAPI_KEY`, `NASA_ADS_KEY`, `BIOONTOLOGY_KEY`, `LIBRARIES_IO_KEY`, `ALPHA_VANTAGE_API_KEY`, `DISGENET_KEY`, `SCITE_API_KEY`, `IEEE_API_KEY`.
+
+### Model aliases that lie
+```python
+"gemma3_1b":   "gemma-4-26b-a4b-it",   # comment: "(fast reflex)"
+"gemma3_4b":   "gemma-4-26b-a4b-it",   # comment: "(fast)"
+"gemma3_12b":  "gemma-4-26b-a4b-it",   # comment: "(general)"
+"gemini_pro":  "gemini-2.5-flash",     # not a Pro model
+```
+Three "different" tiers resolve to **the same 26B MoE**. If the router selects `gemma3_1b` expecting a reflex-speed model, it gets the identical model as `gemma3_12b`. The tier distinction is fictional. Either point them at genuinely different models or collapse the aliases — but don't leave the router believing it has a speed dial that isn't connected.
+
+### Device placement (measure, don't assume)
+- Embedding is pinned to **CPU** (`retrieval/dense.py:42`, deliberate: *"MPS causes issues with nomic"*). On the critical path for every query.
+- Reranker (`retrieval/reranker.py:28`) specifies **no device** — `CrossEncoder` auto-selects. Unknown whether it lands on MPS or CPU. Measure in step 00.
+
+### Local model for step 05
+`MLX_MODEL = mlx-community/Phi-4-4bit` — Phi-4 is ~14B, ≈8 GB at 4-bit. Serviceable, but heavy for a *reflex* tier where the whole point is sub-200 ms.
+
+⚠️ **Unresolved conflict:** `MEMORY.md` records the machine as **M4 Air, 16 GB**; the blueprint document says **24 GB**. This changes the step-05 model choice completely. Confirm before picking.
+
+---
+
+## 4b. Model upgrades — all env-var swaps
+
+**The upgrade mechanism is already built.** `config.py:218–239` documents an embedding/reranker hierarchy driven by env vars, and `MLX_MODEL` / `MLX_BASE_URL` are env-driven too. Almost nothing below requires code changes — which is exactly what makes it worth doing in this iteration.
+
+| Slot | Current | Upgrade to | Why | Mechanism |
+|---|---|---|---|---|
+| **Embedding** | `nomic-embed-text-v1.5` (~62 MTEB, 768-d, pinned to **CPU**) | `EmbeddingGemma` (68.76 MTEB, 622 MB) or `Qwen3-Embedding-0.6B` | Config's own comment claims Qwen3-Embedding gives **~13% better retrieval**. EmbeddingGemma is tiny and beats nomic outright. | `EMBED_MODEL=` env var |
+| **Reranker** | `bge-reranker-v2-m3` | **`jina-reranker-v3`** | Listwise, 64 docs at once, built on Qwen3-0.6B. **81.33% Hit@1 at 188 ms** — reportedly the only top-tier reranker that hits sub-200 ms. Sits directly on your critical path. | `RERANKER_MODEL=` env var |
+| **Local MLX** | `Phi-4-4bit` (~14 B, ≈8 GB) | `LFM2.5-2.6B-4bit` (8–15 GB Macs) or `Qwen3.5-4B` (256 K ctx) | Phi-4 is 3–5× too large for a reflex tier. | `MLX_MODEL=` env var |
+| **MLX server** | unspecified at `localhost:8001/v1` | **Rapid-MLX** | Claims **0.08 s cached TTFT**, 4.2× faster cold start than Ollama, drop-in OpenAI-compatible. Your `MLX_BASE_URL` already points at an OpenAI-shaped local endpoint — this is a server swap, not a code change. | `MLX_BASE_URL=` env var |
+| **Provider** | 13 vendors, no NVIDIA | **add NVIDIA NIM** | 40 RPM free, 100+ models (DeepSeek V4 Pro, Nemotron, Llama, Qwen), OpenAI-compatible, no credit card. Your provider layer is already a base-url-swap pool. | new `MODELS` + `RATE_LIMITS` entry |
+
+### Ranked by impact on *this* refactor's goal
+
+1. **Resolve the Groq key.** Groq benchmarks at **~120 ms median TTFT** — the fastest measured provider in 2026. `GROQ_API_KEY` is SET but `config.py:91` says `# KEY EXPIRED`. If it works, it is your default fast tier. If it doesn't, fixing it is the single highest-leverage action for TTFT in the entire plan.
+2. **Swap the reranker to jina-reranker-v3.** On the critical path, sub-200 ms, one env var.
+3. **Shrink `MLX_MODEL` + try Rapid-MLX.** This *is* step 05, and it's mostly config.
+4. **Fix `GEMINI_API_KEY`** — restores six dead `MODELS` entries.
+5. **Add NVIDIA NIM** — free breadth, ~20 lines of config.
+6. **Upgrade the embedding model** — best quality gain, but the only item with real cost: changing `EMBED_MODEL` **requires re-embedding the whole KB** (`python -m jarvis.pipeline.reembed`). One-time batch job, off the critical path. Do it last, and only after step 00 gives you a retrieval baseline to compare against.
+
+### Side benefit worth testing
+Embedding is pinned to CPU at `retrieval/dense.py:42` with the comment *"MPS causes issues with nomic."* That constraint is **nomic-specific**. A different embedding model may run fine on MPS — which would turn a quality upgrade into a latency win at the same time. Worth a 20-minute test.
+
+### Config bug found while checking this
+`config.py:245` sets `RERANK_INPUT_N = 50`, but `retrieval/engine.py:192` hardcodes `input_n=15` on the COGNITION path. **The config value is ignored.** Whoever tunes `RERANK_INPUT_N` expecting it to apply will be confused. Either honour the config or delete the constant.
+
+---
+
+## 5. The idea that wins
+
+You can't beat ChatGPT by doing the same work faster — you're doing strictly more work. You beat it by **starting before it does.**
+
+ChatGPT begins working when you press Enter. **Jarvis should begin on your third word.**
+
+You type for 2–5 seconds. That is dead server time, and it happens to be almost exactly the retrieval budget you need to hide. Debounce keystrokes over the WebSocket already at `/ws` (`output/web_ui.py:2742`), fire retrieval on the partial, cache by prefix. On Enter, check whether the final query is close enough to the prefetched one — nomic embeddings are already in-process. If yes, **context is already assembled.**
+
+Time-to-first-token collapses to the LLM call alone.
+
+The second-order effect matters more: **once work is off the critical path, speed and quality stop trading against each other.** Today every quality improvement costs latency. After this, retrieval can get slower and better for free.
+
+---
+
+## 6. The plan
+
+### Phase A — Instrument and de-risk
+
+#### 00 · Baseline timings
+~20 real end-to-end timings, broken out per stage. Include: reranker device, embed latency, external fan-out tail, and whether `GROQ_API_KEY` actually authenticates. Everything below is measured against this.
+- **Effort:** 1 hour · **Delta:** none — this is the ruler
+
+#### 01 · Parallelize the independent stages
+One `asyncio.gather` across retrieval + memory + LightRAG + profile at `engine.py:829–945`. Push `_memory_recall_bundle` (`:919`) and the three sync searches (`retrieval/engine.py:132–134`) into `run_in_executor`.
+- **Effort:** half day · **Delta:** −2.4 s · **Risk:** low, no behavior change
+
+#### 01b · HTTP connection pooling ← *new, high value*
+Replace 64 per-request `aiohttp.ClientSession()` (48 in `clients.py`) with one shared session created at startup, using `TCPConnector(limit=100, ttl_dns_cache=300)`.
+
+**Note:** `ConnectionPool` already exists at `latency.py:126` — well-built, `httpx`-based, per-`base_url`, keepalive 20/100/30s. But it is **httpx** and targets *LLM provider* calls with bearer auth, while the 64 dead sites are **aiohttp** *source* fetches. So it does not drop in directly; either add an aiohttp sibling or migrate `clients.py` to httpx. Inspect before writing.
+- **Effort:** half–1 day · **Delta:** removes a TLS handshake per source, inside the retrieval budget · **Risk:** low
+
+#### 02 · Fix the cold-start race
+**Warm-up already exists.** `_start_model_warmup()` (`main.py:70–106`) runs at startup (invoked `:217`) in a daemon thread and pre-loads LightRAG (`:85–87`). The 18 s gate at `engine.py:807` exists because that thread **races the first query.** So:
+- Replace the 18 s block with a ~500 ms check that degrades to sparse-only rather than stalling.
+- Mind the escape hatches: `--no-warmup` and `JARVIS_SKIP_WARMUP` (`main.py:215`) make the gate fire far more often.
+- **Effort:** 1 hour · **Delta:** −18 s worst case · **Risk:** low
+
+#### 02b · Fix keys, aliases, and swap models ← *expanded, see §4b*
+Mostly env-var edits, no code:
+- **Probe the Groq key** and fix it if dead — Groq is ~120 ms median TTFT, the fastest measured provider. Highest single-action TTFT win available.
+- `RERANKER_MODEL=jinaai/jina-reranker-v3` — sub-200 ms, on the critical path.
+- `MLX_MODEL=` a 2.6–4 B model instead of Phi-4-4bit; try **Rapid-MLX** as the server behind `MLX_BASE_URL`.
+- Populate `GEMINI_API_KEY` or stop routing to the six dead entries.
+- Collapse or repoint the three identical `gemma3_*` aliases so the router's speed tiers are real.
+- Add **NVIDIA NIM** to `MODELS` + `RATE_LIMITS` (40 RPM free, 100+ models, OpenAI-compatible).
+- Decide whether `RERANK_INPUT_N` should actually be honoured (see §4b).
+- **Effort:** 2–3 hours · **Delta:** restores a provider tier, cuts rerank latency, real reflex model · **Risk:** low
+
+#### 02c · Embedding upgrade (do last in Phase A)
+`EMBED_MODEL=` EmbeddingGemma or Qwen3-Embedding-0.6B. Config's own note claims ~13% better retrieval. **Requires a full KB re-embed** (`python -m jarvis.pipeline.reembed`) — one-time, off the critical path. Also test whether the new model runs on MPS, since the CPU pin at `dense.py:42` is nomic-specific.
+- **Effort:** 1 hour + re-embed runtime · **Delta:** retrieval quality, possibly latency too · **Risk:** low, but needs a step-00 baseline to prove
+
+### Phase B — The architectural win
+
+#### 03 · Typing-time prefetch
+Debounced partial-query endpoint on `/ws`. Fire at ≥4 words after 300 ms idle; cache keyed by normalized prefix (mind the 80-word truncation at `engine.py:798`); on Enter reuse if embedding cosine clears threshold, else re-fire against a warm index.
+
+**Check first:** `RequestPrefetcher` already exists at `latency.py:368` and is never called. Read it before writing new code — it may be a starting point or a dead end, but it is 38 lines of someone's prior thinking.
+
+⚠️ **Scope warning:** the WebSocket *client* JS is inlined inside `output/web_ui.py` from ~line 2739 — inside the 6,008-line god object. This step touches server and embedded frontend.
+- **Effort:** 2–3 days · **Delta:** TTFT → LLM-call only · **Risk:** medium
+- **GATE:** measure prefetch hit-rate. Under ~60%, tune debounce and threshold before building on it.
+
+#### 04 · Demote HyDE to DEEP_RESEARCH
+Remove from `_cognition_retrieve` (`retrieval/engine.py:118`). Measure recall@k before/after on your corpus — RAGSmith says domain-dependent, so **hypothesis, not conclusion.**
+- **Effort:** hours + measurement · **Delta:** −400–900 ms in-window · **Risk:** quality — measure
+
+#### 05 · Warm local reflex model
+A 3–4 B MLX model resident with system-prompt KV cache precomputed. Never cold-starts, never touches the network — the floor stops being network RTT. **Resolve the 16 GB / 24 GB question first**, and consider replacing Phi-4-4bit with something genuinely small.
+- **Effort:** 2–3 days · **Delta:** ~150 ms on short turns · **Risk:** medium
+
+#### 06 · Make the cache actually semantic
+**Rewritten:** a response cache already exists and is wired (`router.py:611,624`). But `SemanticCache._make_key` is a SHA-256 of the lowercased prompt — **exact match only**. The work is not "build a cache," it is "add embedding-similarity lookup to the existing one," or rename the class so it stops misleading.
+- **Effort:** half day · **Delta:** cache hits on rephrasings, not just repeats · **Risk:** low
+
+---
+
+## 7. Quality moves that cost zero latency
+
+- **Contextual retrieval.** Index-time preprocessing, zero runtime cost. Anthropic reports ~35–49% fewer failed retrievals, ~67% with reranking.
+- **Raise COGNITION rerank depth.** `retrieval/engine.py:192` caps `input_n=15` purely for latency. Note DEEP already uses `input_n=50` (`:324`) — this is a COGNITION-only change.
+- **Groq prompt caching.** Free, doesn't count against rate limits — *contingent on the Groq key actually working.*
+- **MiniCheck NLI for grounding.** Replaces the lexical term in the confidence formula. Runs after generation, never touches TTFT.
+
+---
+
+## 8. Explicitly deferred
+
+- **Voice.** Kyutai streaming STT + TTS on MLX, semantic VAD, speculation on partial transcript. Step 03 is the same architecture, so this gets cheaper after.
+- **The contradiction-catcher.** Pointing the evidence audit at your own past claims instead of retrieved documents. Structurally unavailable to any hosted model; the strongest demo in the system.
+- **`jarvis_enhanced` integration.** **Merge, never swap** — keep all 52 live personas, add the 17 net-new, upgrade the 28 overlapping to the 4-layer schema, generate `l4_constraints` mechanically for the rest. Its real value is *ideation* (forced perspective diversity), not historical accuracy.
+- **The other unwired subsystems.** `StreamingOptimizer`, `ProviderHealthMonitor` — decide wire-or-delete once step 00 can measure whether they'd help. `ProviderHealthMonitor` likely duplicates `rate_limiter.py`.
+- **God-object splits.** No behavioral win; needs tests first. Step 03 will force you into `web_ui.py` regardless.
+- **Pantheon vs. self-consistency, ChromaDB migration, FSRS, connector pruning.** Defensible, not urgent, decidable with data once step 00 exists.
+
+---
+
+## Appendix A — Research grounding
+
+| Finding | Source | Relevance |
+|---|---|---|
+| Context rot: all 18 frontier models degrade as input grows, 30–50% loss well before the window limit; coherent input degrades attention *more* than shuffled | Chroma | Your stack is recall-maximizing. The binding constraint is keeping irrelevant material **out**. |
+| Optimal RAG composition varies by domain; no universal config wins; HyDE mixed | RAGSmith, arXiv:2511.01386 | Invalidates universal prescriptions in both critiques. |
+| Context as self-improving playbook; +10.6% agent tasks; adapts without labeled supervision | ACE, arXiv:2510.04618 | The "gets better over time" mechanism. Watch for brevity bias and context collapse. |
+| Human conversational gap ~200 ms; sub-250–300 ms is the threshold | voice-latency benchmarks 2026 | Target for step 05. |
+| Kyutai stt-1b: 0.5 s delay, semantic VAD, native MLX; TTS streams *in text* | kyutai-labs/delayed-streams-modeling | Deferred voice path. |
+| Skills: 3-tier progressive disclosure, ~30–50 tokens/skill at rest | Anthropic Agent Skills | How 51 connectors stop costing context. |
+
+**Strategic frame:** frontier models will always out-think anything local. The moat is **continuity + latency + privacy**. Stop competing on smart.
+
+---
+
+## Appendix B — What is NOT verified
+
+- **All timings are configured ceilings** read from constants. No stage measured end-to-end. `MODEL_WAIT_S = 18.0` is a maximum, not a typical.
+- **The 4–6 s COGNITION TTFT is arithmetic on those ceilings**, not an observation.
+- **Expected deltas in section 6 are estimates.**
+- **Prefetch hit-rate is unknown.** The entire case for step 03 rests on it.
+- **Step 04 is a hypothesis.** HyDE may help your corpus.
+- **The TLS-handshake cost of no pooling is unquantified** — the anti-pattern is certain, the millisecond figure is not.
+- **`GROQ_API_KEY` status is ambiguous** — key present, code comment says expired. Not probed live.
+- **Reranker device unknown** — no explicit placement; auto-selection not observed.
+- **Persona overlap (28) is computed on normalized name strings** with at least one encoding difference (Gödel / godel). ±1.
+- **`jarvis_enhanced` modules compile; three were smoke-tested** (`InfluenceGraph` 74 nodes, 13 rivalry pairs; `TemporalConstraintEngine` instantiates). The rest were not executed.
+- **RAM is 16 GB or 24 GB — unresolved.** Materially affects step 05.
+
+Step 00 exists to convert the first three bullets into numbers.
+
+---
+
+*Verified against `jarvis/` at 42,260 LOC on 2026-08-11.*

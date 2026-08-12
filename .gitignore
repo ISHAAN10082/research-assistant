@@ -1,0 +1,89 @@
+# ── Secrets — NEVER commit ────────────────────────────────────────────────────
+.env
+*.env
+.env.*
+!.env.example
+
+# ── Python ────────────────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyo
+*.pyd
+.Python
+*.egg
+*.egg-info/
+dist/
+build/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.spec
+MANIFEST
+
+# ── Virtual environments ───────────────────────────────────────────────────────
+.venv/
+venv/
+env/
+ENV/
+.env.bak/
+
+# ── Test / cache ──────────────────────────────────────────────────────────────
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+htmlcov/
+.coverage
+.coverage.*
+coverage.xml
+*.cover
+.hypothesis/
+
+# ── macOS ─────────────────────────────────────────────────────────────────────
+.DS_Store
+.AppleDouble
+.LSOverride
+Icon
+._*
+.Spotlight-V100
+.Trashes
+
+# ── Jarvis runtime data ────────────────────────────────────────────────────────
+# These live in ~/.jarvis/ — not in the repo
+nohup.out
+*.log
+*.db
+*.sqlite
+*.pkl
+*.pickle
+
+# ── Models / embeddings ────────────────────────────────────────────────────────
+*.bin
+*.safetensors
+*.ckpt
+*.pt
+*.pth
+models/
+*.gguf
+
+# ── IDE ───────────────────────────────────────────────────────────────────────
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# ── launchd plists (contain absolute paths specific to your machine) ──────────
+jarvis/launchd/*.plist
+
+# ── Jupyter ───────────────────────────────────────────────────────────────────
+.ipynb_checkpoints/
+*.ipynb
+
+# ── Misc ──────────────────────────────────────────────────────────────────────
+.claude/

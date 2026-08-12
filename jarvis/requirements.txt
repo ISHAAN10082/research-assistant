@@ -1,0 +1,110 @@
+# ─── Core async / HTTP ────────────────────────────────────────────────────────
+aiohttp>=3.9
+aiofiles>=23.2
+httpx>=0.27
+
+# ─── Environment / Config ─────────────────────────────────────────────────────
+python-dotenv>=1.0
+pyyaml>=6.0
+
+# ─── Audio / VAD / STT ────────────────────────────────────────────────────────
+sounddevice>=0.4.6
+numpy>=1.26
+scipy>=1.12
+groq>=0.11
+deepgram-sdk>=3.5
+# silero-vad is loaded via torch.hub — torch required
+torch>=2.2
+torchaudio>=2.2
+onnxruntime>=1.17
+
+# ─── TTS ──────────────────────────────────────────────────────────────────────
+# kokoro>=0.3.4
+soundfile>=0.12
+
+# ─── LLM / Embeddings ─────────────────────────────────────────────────────────
+openai>=1.35           # used with base_url for all providers
+sentence-transformers>=3.0
+transformers>=4.40
+accelerate>=0.30
+einops>=0.7            # needed for some transformers models
+
+# ─── Retrieval ────────────────────────────────────────────────────────────────
+chromadb>=0.5
+bm25s>=0.2
+
+# ─── Memory / Graph ───────────────────────────────────────────────────────────
+networkx>=3.3
+
+# ─── Knowledge ingestion ──────────────────────────────────────────────────────
+pymupdf>=1.24           # PDF → text (fitz)
+watchdog>=4.0
+markdown>=3.6
+beautifulsoup4>=4.12
+lxml>=5.2
+requests>=2.32
+
+# ─── Web UI ───────────────────────────────────────────────────────────────────
+fastapi>=0.111
+python-multipart>=0.0.9
+uvicorn[standard]>=0.30
+websockets>=12.0
+jinja2>=3.1
+
+# ─── Menu bar (macOS) ─────────────────────────────────────────────────────────
+rumps>=0.4
+
+# ─── Database / Metrics ───────────────────────────────────────────────────────
+aiosqlite>=0.20
+
+# ─── Academic APIs ────────────────────────────────────────────────────────────
+semanticscholar>=0.8    # Semantic Scholar wrapper
+
+# ─── Scheduler (nightly pipeline) ────────────────────────────────────────────
+apscheduler>=3.10
+
+# ─── Utilities ────────────────────────────────────────────────────────────────
+psutil>=5.9
+tenacity>=8.3
+tqdm>=4.66
+rich>=13.7
+scikit-learn>=1.4       # k-means for EDU clustering
+datasketch>=1.6         # MinHash dedup
+tiktoken>=0.7           # token counting
+
+# ── Generation modules ────────────────────────────────────────────────────────
+python-pptx>=0.6.23
+
+# ── Optional: YouTube transcript fetching ─────────────────────────────────────
+# youtube-transcript-api>=0.6.0   # pip install youtube-transcript-api
+# youtube-search-python>=1.6.6    # pip install youtube-search-python
+
+# ── Optional: NOAA climate data ───────────────────────────────────────────────
+# Requires NOAA_CDO_TOKEN env var: https://www.ncdc.noaa.gov/cdo-web/token
+
+# ── Enhanced retrieval ────────────────────────────────────────────────────────
+lancedb>=0.4.0          # faster vector DB alternative to ChromaDB
+# nano-graphrag>=0.1.0    # Optional: knowledge graph RAG
+
+# ── MLX (Apple Silicon only) ──────────────────────────────────────────────────
+mlx-lm>=0.20.0; sys_platform == 'darwin'   # LoRA fine-tuning on M-series Macs
+
+# ── Code Intelligence & Verification ─────────────────────────────────────────
+tree-sitter>=0.23
+tree-sitter-languages>=1.10   # pre-built grammars for Python, JS, TS, Rust, etc.
+ruff>=0.8                      # linting + auto-fix
+basedpyright>=1.20             # type-checking (pyright fork, zero config)
+
+# ── Data & Math tools (lazy-loaded, ~180MB combined) ─────────────────────────
+polars>=1.0                    # fast DataFrames, zero copy
+duckdb>=1.1                    # SQL on local files
+sympy>=1.13                    # symbolic math: solve, integrate, differentiate
+
+# ── Agent orchestration ──────────────────────────────────────────────────────
+instructor>=1.4                # structured LLM output (Pydantic)
+dspy>=2.5                      # self-optimizing prompts (MIPROv2)
+
+# ── Document generation (subprocess-based) ────────────────────────────────────
+# mermaid-cli (mmdc) — install via: npm install -g @mermaid-js/mermaid-cli
+# typst — install via: brew install typst
+# manim — install via: pip install manim (optional, heavy)
