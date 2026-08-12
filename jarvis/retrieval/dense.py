@@ -9,7 +9,6 @@ import logging
 import os
 import sys
 import threading
-from functools import lru_cache
 from typing import Optional
 
 import chromadb
@@ -32,18 +31,30 @@ log = logging.getLogger(__name__)
 embed_model_ready = threading.Event()
 
 # ─── Embedding model (singleton) ──────────────────────────────────────────────
+# Plain lru_cache calls the wrapped function *outside* its lock on a cache
+# miss, so two threads racing the first call (now possible since retrieval's
+# local searches run concurrently via run_in_executor) can both construct a
+# model — or worse, both trip into chromadb's underlying client init below,
+# which throws on concurrent first construction. Double-checked lock instead.
+_embed_model_lock = threading.Lock()
+_embed_model: Optional[SentenceTransformer] = None
 
-@lru_cache(maxsize=1)
+
 def get_embed_model() -> SentenceTransformer:
-    log.info("Loading embedding model: %s", EMBED_MODEL)
-    model = SentenceTransformer(
-        EMBED_MODEL,
-        trust_remote_code=True,
-        device="cpu",          # M4 CPU is fast enough; MPS causes issues with nomic
-    )
-    embed_model_ready.set()    # signal: model is loaded, retrieval is safe
-    log.info("Embedding model ready")
-    return model
+    global _embed_model
+    if _embed_model is None:
+        with _embed_model_lock:
+            if _embed_model is None:
+                log.info("Loading embedding model: %s", EMBED_MODEL)
+                model = SentenceTransformer(
+                    EMBED_MODEL,
+                    trust_remote_code=True,
+                    device="cpu",          # M4 CPU is fast enough; MPS causes issues with nomic
+                )
+                embed_model_ready.set()    # signal: model is loaded, retrieval is safe
+                log.info("Embedding model ready")
+                _embed_model = model
+    return _embed_model
 
 
 def _get_prompt_name(base_prompt_name: str) -> str | None:
@@ -241,14 +252,26 @@ def late_chunk_embed(
 
 
 # ─── ChromaDB client (singleton) ─────────────────────────────────────────────
+# Same concurrent-first-call hazard as get_embed_model() above — chromadb's
+# SharedSystemClient._create_system_if_not_exists raises KeyError if two
+# threads race PersistentClient() for the same path before either finishes.
+# Reproduced directly: two threads calling get_chroma() for the first time
+# in a fresh process throws every time. Double-checked lock instead of
+# lru_cache, which doesn't serialize the call itself, only the cache write.
+_chroma_lock = threading.Lock()
+_chroma_client: Optional[chromadb.Client] = None
 
-@lru_cache(maxsize=1)
+
 def get_chroma() -> chromadb.Client:
-    client = chromadb.PersistentClient(
-        path     = str(CHROMA_DIR),
-        settings = Settings(anonymized_telemetry=False),
-    )
-    return client
+    global _chroma_client
+    if _chroma_client is None:
+        with _chroma_lock:
+            if _chroma_client is None:
+                _chroma_client = chromadb.PersistentClient(
+                    path     = str(CHROMA_DIR),
+                    settings = Settings(anonymized_telemetry=False),
+                )
+    return _chroma_client
 
 
 def get_collection(name: str) -> chromadb.Collection:

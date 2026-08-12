@@ -828,25 +828,59 @@ class ConversationEngine:
 
         await emit_think_step("→", "retrieve",
                               f"budget {retrieval_budget:.0f}s · 80+ sources · top {tier_top_k}")
-        chunks: list = []
         retrieval_probe: dict = {}
-        try:
-            from retrieval.engine import retrieve
 
-            chunks = await asyncio.wait_for(
-                retrieve(
-                    retrieval_query,
-                    tier,
-                    top_k=tier_top_k,
-                    diagnostics=retrieval_probe,
-                ),
-                timeout=retrieval_budget,
+        # ── Retrieval runs concurrently with memory recall + LightRAG lookup.
+        # They're independent of each other (LightRAG's query enrichment uses
+        # memory's graph terms, so that pair stays chained internally, but the
+        # whole memory→LightRAG chain now overlaps with the multi-second
+        # retrieval call instead of running serially after it). ─────────────
+        loop = asyncio.get_event_loop()
+
+        async def _run_retrieval() -> list:
+            from retrieval.engine import retrieve
+            try:
+                return await asyncio.wait_for(
+                    retrieve(
+                        retrieval_query,
+                        tier,
+                        top_k=tier_top_k,
+                        diagnostics=retrieval_probe,
+                    ),
+                    timeout=retrieval_budget,
+                )
+            except asyncio.TimeoutError:
+                log.warning("Retrieval hit %.0fs budget for tier=%s — continuing with partial results",
+                            retrieval_budget, tier.value)
+                retrieval_probe["timeout_budget_s"] = retrieval_budget
+                return []
+
+        async def _run_memory_and_kg() -> tuple[list, list, str]:
+            await emit_think_step("→", "memory", "searching episodic store")
+            memory_edus, memory_graph_terms = await loop.run_in_executor(
+                None, self._memory_recall_bundle, raw_query
             )
-        except asyncio.TimeoutError:
-            log.warning("Retrieval hit %.0fs budget for tier=%s — continuing with partial results (%d chunks)",
-                        retrieval_budget, tier.value, len(chunks))
-            retrieval_probe["timeout_budget_s"] = retrieval_budget
-            # chunks may be partially filled by whatever completed before timeout
+            await emit_think_step("→", "recalled", f"{len(memory_edus)} relevant memories")
+
+            kg_ctx = ""
+            try:
+                from memory.lightrag import get_lightrag
+                kg = await loop.run_in_executor(None, get_lightrag)
+                if kg.stats()["entities"] > 10:
+                    kg_query = raw_query
+                    if memory_graph_terms:
+                        kg_query = " ".join([raw_query] + memory_graph_terms[:4])
+                    kg_ctx = await asyncio.wait_for(
+                        loop.run_in_executor(None, kg.format_for_prompt, kg_query, 1200),
+                        timeout=2.0,
+                    )
+            except Exception:
+                pass
+            return memory_edus, memory_graph_terms, kg_ctx
+
+        chunks, (memory_edus, memory_graph_terms, kg_ctx) = await asyncio.gather(
+            _run_retrieval(), _run_memory_and_kg()
+        )
 
         # ── Multi-hop: for DEEP_RESEARCH, decompose into sub-questions and
         # retrieve again — dramatically improves coverage for complex queries ─
@@ -914,33 +948,13 @@ class ConversationEngine:
             f"{n_chunks} chunks · {linked_count} linked sources · {external_chunks} external chunks",
         )
 
-        # ── Memory ───────────────────────────────────────────────────────────
-        await emit_think_step("→", "memory", "searching episodic store")
-        memory_edus, memory_graph_terms = self._memory_recall_bundle(raw_query)
+        # ── Memory (recalled concurrently with retrieval, above) ────────────
         n_mem = len(memory_edus)
-        memory_ctx  = format_for_context(memory_edus)
-        await emit_think_step("→", "recalled", f"{n_mem} relevant memories")
+        memory_ctx = format_for_context(memory_edus)
         if not linked_source_meta and n_mem:
             retrieval_diagnostics.setdefault("notes", []).append(
                 "No public sources were retained; the answer leaned on episodic memory fallback."
             )
-
-        # ── Knowledge Graph context (LightRAG) ───────────────────────────────
-        kg_ctx = ""
-        try:
-            from memory.lightrag import get_lightrag
-            loop = asyncio.get_event_loop()
-            kg = await loop.run_in_executor(None, get_lightrag)
-            if kg.stats()["entities"] > 10:
-                kg_query = raw_query
-                if memory_graph_terms:
-                    kg_query = " ".join([raw_query] + memory_graph_terms[:4])
-                kg_ctx = await asyncio.wait_for(
-                    loop.run_in_executor(None, kg.format_for_prompt, kg_query, 1200),
-                    timeout=2.0,
-                )
-        except Exception:
-            pass
 
         # ── User profile ─────────────────────────────────────────────────────
         # Infer domain with current query as primary signal (avoid stale domain lock-in)

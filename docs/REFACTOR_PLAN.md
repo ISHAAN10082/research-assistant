@@ -227,9 +227,17 @@ The second-order effect matters more: **once work is off the critical path, spee
 
 **Revised mental model for the rest of this plan:** the timing diagram in §3 (`retrieval 3.0s │ mem 0.4 │ LightRAG 2.0s │ LLM 0.5s`) used *ceilings*, and the ceilings were misleading in both directions — retrieval is actually the whole story (6.1s, capped to 3.0s in practice) and LightRAG is noise (2ms, not 2s). Step 01's `gather()` win is smaller than `2.4s` on paper suggested, because LightRAG was never actually costing 2.0s to overlap. **The real lever is retrieval's internal 6.1s, not the serial layering.** Steps 01b (connection pooling) and 04 (drop HyDE) both attack pieces of that 6.1s directly and now look higher-leverage than the gather() alone.
 
-#### 01 · Parallelize the independent stages
-One `asyncio.gather` across retrieval + memory + LightRAG + profile at `engine.py:829–945`. Push `_memory_recall_bundle` (`:919`) and the three sync searches (`retrieval/engine.py:132–134`) into `run_in_executor`.
-- **Effort:** half day · **Delta:** −2.4 s · **Risk:** low, no behavior change
+#### 01 · Parallelize the independent stages — ✅ DONE (2026-08-12)
+One `asyncio.gather` across retrieval + memory + LightRAG at `engine.py:829–945`. Pushed `_memory_recall_bundle` and the three sync searches (`retrieval/engine.py:132–134`) into `run_in_executor`. (`profile` was scoped out — see note below.)
+- **Effort:** half day · **Delta:** −2.4 s (plan estimate) → **corrected to ~−0.2s** after step 00's real numbers (LightRAG was never 2.0s) · **Risk:** low, no behavior change — **revised: not risk-free, see finding below**
+
+**Implementation notes:**
+- `profile` context (`_infer_domain` + `to_system_prompt_block`) was **not** added to the gather — it's pure in-memory logic (µs-scale), so wrapping it in `run_in_executor` would add thread-handoff overhead for zero benefit. Left as a plain synchronous call.
+- LightRAG stays chained *after* memory inside one combined closure (`_run_memory_and_kg`) rather than joining the top-level gather directly, because it depends on `memory_graph_terms` for query enrichment. That chain then overlaps with the separate multi-second retrieval call — same net effect the plan wanted, without dropping the enrichment.
+
+**⚠️ Finding — not in the original risk assessment:** parallelizing the three local searches exposed a real thread-safety bug, not just theoretical risk. `retrieval/dense.py`'s `get_chroma()` and `get_embed_model()` singletons were guarded with `@lru_cache(maxsize=1)`, whose CPython implementation calls the wrapped function *outside* its lock on a cache miss — it only serializes the cache read/write, not the call itself. Once two of the three local searches could run concurrently (via `run_in_executor`), two threads could race `chromadb.PersistentClient()` for the same path on first access. **Reproduced directly** (5/5 fresh-process runs): `SharedSystemClient._create_system_if_not_exists` raises `KeyError` on the losing thread. That exception was getting caught by this step's own `return_exceptions=True` and silently turned into `local_dense_hits: 0, memory_hits: 0` — i.e., **the fix as literally specified would have made the first query after every cold start silently retrieve nothing, with no error surfaced.** Fixed by replacing both `lru_cache` singletons with explicit double-checked locking (`retrieval/dense.py`). Re-verified 5/5 clean after the fix.
+
+**Lesson for the rest of this plan:** any step that increases concurrency around a lazily-initialized singleton (embedding model, reranker, DB client, HTTP session pool in 01b) needs to check whether that singleton's init is actually safe under concurrent first call — `@lru_cache` alone does not guarantee it.
 
 #### 01b · HTTP connection pooling ← *new, high value*
 Replace 64 per-request `aiohttp.ClientSession()` (48 in `clients.py`) with one shared session created at startup, using `TCPConnector(limit=100, ttl_dns_cache=300)`.

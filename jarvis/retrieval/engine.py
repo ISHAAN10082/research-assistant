@@ -128,20 +128,28 @@ async def _cognition_retrieve(query: str, top_k: int, diagnostics: dict | None =
     concept_task  = asyncio.create_task(conceptnet_enrich(query, []))
     s2_task       = asyncio.create_task(semantic_scholar_search(query, limit=5))
 
-    # ── Local retrieval (synchronous under the hood, fast) ──────────────────
-    kb_dense  = dense_search(KB_COLLECTION,  query, n_results=DENSE_TOP_N)
-    kb_sparse = sparse_search(query, n_results=SPARSE_TOP_N)
-    mem_dense = dense_search(MEM_COLLECTION, query, n_results=20)
+    # ── Local retrieval — sync under the hood. Run via executor (not called
+    # bare) so it doesn't hold the event loop and starve the four tasks above
+    # of a chance to actually start before this returns. ────────────────────
+    _loop = asyncio.get_event_loop()
+    kb_dense_task  = _loop.run_in_executor(None, dense_search, KB_COLLECTION, query, DENSE_TOP_N)
+    kb_sparse_task = _loop.run_in_executor(None, sparse_search, query, SPARSE_TOP_N)
+    mem_dense_task = _loop.run_in_executor(None, dense_search, MEM_COLLECTION, query, 20)
 
-    # ── Await parallel tasks ─────────────────────────────────────────────────
-    hyde_anchors, external_results, concept_ctx, s2_results = await asyncio.gather(
+    # ── Await everything together ────────────────────────────────────────────
+    (hyde_anchors, external_results, concept_ctx, s2_results,
+     kb_dense, kb_sparse, mem_dense) = await asyncio.gather(
         hyde_task, external_task, concept_task, s2_task,
+        kb_dense_task, kb_sparse_task, mem_dense_task,
         return_exceptions=True,
     )
 
     hyde_anchors     = hyde_anchors     if not isinstance(hyde_anchors, Exception)     else []
     external_results = external_results if not isinstance(external_results, Exception) else []
     s2_results       = s2_results       if not isinstance(s2_results, Exception)       else []
+    kb_dense         = kb_dense         if not isinstance(kb_dense, Exception)         else []
+    kb_sparse        = kb_sparse        if not isinstance(kb_sparse, Exception)        else []
+    mem_dense        = mem_dense        if not isinstance(mem_dense, Exception)        else []
 
     # ── HyDE augmentation: embed each anchor and search local KB ────────────
     # Anchors = [title, hypothetical_answer_paragraph]
