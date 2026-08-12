@@ -363,8 +363,21 @@ else:
     CC_DOMAINS = _CC_DOMAINS_DEFAULT
 
 # ── MLX (Apple Silicon, 2x faster local inference) ───────────────────────────
+# REFACTOR_PLAN.md step 05: local warm reflex model via Rapid-MLX
+# (rapid-mlx serve qwen3.5-4b-4bit --port 8001), replacing Phi-4-4bit
+# (too large for a sub-200ms reflex tier; Qwen3.5-4B is also a real Qwen
+# model, which fixes a latent bug -- inference/router.py's _QWEN_PROVIDERS
+# already grouped Provider.MLX_PHI4 with Qwen-family models for /no_think
+# and /think control tokens, which was previously wrong for Phi-4 and is
+# now actually correct).
 MLX_BASE_URL  = os.getenv("MLX_BASE_URL", "http://localhost:8001/v1")
-MLX_MODEL     = os.getenv("MLX_MODEL",    "mlx-community/Phi-4-4bit")
+MLX_MODEL     = os.getenv("MLX_MODEL",    "qwen3.5-4b-4bit")
+# "mlx_phi4" (kept for backward compat with the Provider enum / existing
+# call sites — see gemma3_* aliases above for why renaming isn't free) was
+# missing from MODELS entirely, so every MLX_PHI4 request unconditionally
+# returned "[model not configured]" (providers.py:185-189) regardless of
+# whether a server was running at MLX_BASE_URL. Genuinely dead before this.
+MODELS["mlx_phi4"] = MLX_MODEL
 
 # ── Feature Flags ─────────────────────────────────────────────────────────────
 # Toggle major subsystems on/off. Set via env or .env.

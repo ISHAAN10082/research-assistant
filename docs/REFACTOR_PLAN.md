@@ -322,9 +322,27 @@ Removed from `_cognition_retrieve`. Measured before/after on this corpus — RAG
 
 **No formal recall@k** — no labeled relevance judgments exist for this corpus (matches Appendix A: the ablation harness exists but has never produced results). Used step 00's baseline queries as a before/after proxy instead: same `final_hits=12` on every query, CRAG scores in the same 0.47–0.61 band before and after, same chunk-count pattern. Quality unchanged on this sample. Latency effect was smaller than the plan's estimate — mostly because HyDE was already contributing **0 hits** on every COGNITION test query in step 00's baseline (Cerebras 429 rate limits under load), so removing it mostly removes a call that was already failing, not a call that was succeeding slowly. `hyde_hits` stays in the diagnostics dict, hardcoded to 0, so nothing downstream that reads that key breaks. HyDE is untouched for DEEP_RESEARCH, where the larger latency budget can absorb it.
 
-#### 05 · Warm local reflex model
-A 3–4 B MLX model resident with system-prompt KV cache precomputed. Never cold-starts, never touches the network — the floor stops being network RTT. **Resolve the 16 GB / 24 GB question first**, and consider replacing Phi-4-4bit with something genuinely small.
-- **Effort:** 2–3 days · **Delta:** ~150 ms on short turns · **Risk:** medium
+#### 05 · Warm local reflex model — ✅ DONE (2026-08-12)
+A 3–4 B MLX model resident with system-prompt KV cache precomputed. Never cold-starts, never touches the network — the floor stops being network RTT. **Resolve the 16 GB / 24 GB question first** — ✅ **confirmed 24 GB** (`system_profiler`), so the blueprint doc was right and `MEMORY.md` was stale. Consider replacing Phi-4-4bit with something genuinely small — ✅ done.
+- **Effort:** 2–3 days · **Delta:** ~150 ms on short turns → **measured ~555-596ms TTFT warm** (still far below cloud REFLEX routing, see below) · **Risk:** medium
+
+**Installed Rapid-MLX** (verified real first — matches the plan's exact performance claims): `pip install rapid-mlx`, serving **Qwen3.5-4B-4bit** (the plan's own recommendation) on port 8001, matching the existing `MLX_BASE_URL` default. Prefix caching is **on by default** in Rapid-MLX — this directly satisfies "system-prompt KV cache precomputed" with zero extra code.
+
+**Found and fixed two more instances of the plan's own "built and never wired" pattern (§0), independent of anything Rapid-MLX-specific:**
+1. `"mlx_phi4"` was **completely missing from the `MODELS` dict** — `MLX_MODEL`/`MLX_BASE_URL` were defined, the `Provider` enum entry existed, the client config existed, but the model-ID lookup itself was never added. Every request to this provider unconditionally returned `"[model not configured]"` (`providers.py:185-189`) regardless of whether any server was running at `MLX_BASE_URL` — this path was dead from day one, before Rapid-MLX even entered the picture. Fixed: `MODELS["mlx_phi4"] = MLX_MODEL`.
+2. `select_provider()` is intent-based only and **never included `Provider.MLX_PHI4` in any candidate list** — REFLEX tier didn't map to this provider anywhere. Wired it in: `conversation/engine.py`'s generation call now passes `provider_override="mlx_phi4"` specifically when `tier == QueryTier.REFLEX`.
+
+**Side benefit confirmed:** `inference/router.py`'s `_QWEN_PROVIDERS` set already grouped `Provider.MLX_PHI4` with Qwen-family models for `/no_think`/`/think` control tokens — previously wrong (it was serving Phi-4, which doesn't understand those tokens), now correct, for free, since Qwen3.5-4B is an actual Qwen model.
+
+**Measured, not assumed:**
+- Cold system prompt (first time seeing it): **~1922ms** TTFT.
+- Warm system prompt (prefix cache hit, different user message): **~385-400ms** TTFT via raw Rapid-MLX — inside the plan's 150-500ms target.
+- Through the real `Router.stream()` path (message-fitting overhead included): **~555-596ms** TTFT across 4 varied queries — just outside the target band, but still a large win over cloud routing.
+- **Fallback safety, verified not just assumed:** killed the server and re-ran the same call — `provider_override` fails fast on connection-refused (milliseconds) and falls through to normal provider selection, exactly as designed. The 8.4s and 18.3s totals seen in that test were **not caused by this change** — confirmed by re-running the *pre-existing* REFLEX path (no override at all) and hitting the identical delay, traced to unrelated dead keys already in this environment (see below). Users who never start Rapid-MLX see no regression.
+
+**⚠️ Found while verifying, not in scope to fix here:** the provider fallback chain is currently unreliable independent of this step. `cerebras_large` intermittently returns empty/idle streams, and **`sambanova_qwen`'s key is also invalid (401)** — a *second* dead key beyond the already-known Groq. A REFLEX query that falls through past a stopped local model can currently take 8-18s working through this chain before landing on a provider that actually works. **Action item for the user:** rotate the SambaNova key alongside Groq/Gemini (§4b's action items).
+
+**Manual step required:** Rapid-MLX is not auto-started by `main.py` — matches the existing convention (Ollama/`offline_qwen` isn't auto-started either). Run `rapid-mlx serve qwen3.5-4b-4bit --port 8001` before this provides any benefit; without it, REFLEX queries behave exactly as before (graceful fallback, verified above).
 
 #### 06 · Make the cache actually semantic
 **Rewritten:** a response cache already exists and is wired (`router.py:611,624`). But `SemanticCache._make_key` is a SHA-256 of the lowercased prompt — **exact match only**. The work is not "build a cache," it is "add embedding-similarity lookup to the existing one," or rename the class so it stops misleading.

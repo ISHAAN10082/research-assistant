@@ -1052,6 +1052,18 @@ class ConversationEngine:
             meta.update(fit_meta)
 
         # ── Stream LLM ───────────────────────────────────────────────────────
+        # REFLEX tier prefers the warm local MLX model (step 05, REFACTOR_PLAN.md)
+        # over the router's usual intent-based cloud selection — never cold-starts,
+        # never touches the network, and prefix-caches the (mostly-static) system
+        # prompt so TTFT stops being bounded by network RTT. select_provider()
+        # never includes this provider in any candidate list on its own (it's
+        # intent-based, not tier-based), so it has to be requested explicitly here.
+        # provider_override degrades gracefully if the local server isn't running
+        # (measured: falls back to normal selection within milliseconds, not the
+        # full request timeout, on a fast connection-refused failure) — cloud
+        # providers work exactly as before if this isn't started.
+        _reflex_provider = "mlx_phi4" if tier == QueryTier.REFLEX else None
+
         await emit_think_step("→", "generating", f"{tier.value} · {intent.value}")
         full_response = ""
         async for chunk in self._router.stream(
@@ -1060,6 +1072,7 @@ class ConversationEngine:
             context_len=estimate_messages_tokens(messages),
             thinking_budget=thinking_budget,
             max_tokens=max_tokens,
+            provider_override=_reflex_provider,
         ):
             if self._state == State.INTERRUPTED:
                 break
