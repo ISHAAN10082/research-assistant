@@ -254,9 +254,16 @@ class ConversationEngine:
         status_callback=None,
         meta: dict = None,
         depth_override: str = "",   # "reflex" | "cognition" | "deep_research" — from UI depth slider
+        prefetched: dict | None = None,  # {"tier": QueryTier, "chunks": [...], "diagnostics": {...}} — step 03 typing-time prefetch
     ) -> AsyncGenerator[str, None]:
         """
         Stream response for a query.
+
+        prefetched: retrieval already run against an earlier partial version of
+        this query (typing-time prefetch, output/web_ui.py's /ws handler). Only
+        honoured if its tier matches this query's classified tier — otherwise
+        retrieval runs normally. Caller is responsible for the similarity check
+        that decided this was close enough to reuse.
         Yields text chunks. Also stores EDUs and updates memory.
 
         status_callback: optional async callable(str) — called with progress updates.
@@ -842,6 +849,11 @@ class ConversationEngine:
         loop = asyncio.get_event_loop()
 
         async def _run_retrieval() -> list:
+            if prefetched is not None and prefetched.get("tier") == tier:
+                retrieval_probe.update(prefetched.get("diagnostics") or {})
+                retrieval_probe["prefetched"] = True
+                return prefetched.get("chunks") or []
+
             from retrieval.engine import retrieve
             try:
                 return await asyncio.wait_for(

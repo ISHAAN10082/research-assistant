@@ -3950,6 +3950,31 @@ queryInput.addEventListener('input', () => {
   queryInput.style.height = Math.min(queryInput.scrollHeight, 120) + 'px';
 });
 
+// Typing-time prefetch (REFACTOR_PLAN.md step 03): once the input is >=9
+// words and idle for 300ms, fire retrieval on it in the background so it
+// may already be done by the time Enter is pressed. Debounced, not sent on
+// every keystroke; only re-sent if the text actually changed since last time.
+// 9 words, not 4: inference/router.py's classify_tier() force-classifies
+// anything <=8 words as REFLEX before it even checks for explanatory intent,
+// so a shorter partial reliably gets a different tier than the eventual
+// longer query and the reuse check at query time rejects it (measured this
+// directly -- a 6-word partial classified REFLEX while the 9-word full
+// query classified COGNITION, a guaranteed miss).
+let prefetchDebounceTimer = null;
+let lastPrefetchedText = '';
+queryInput.addEventListener('input', () => {
+  clearTimeout(prefetchDebounceTimer);
+  prefetchDebounceTimer = setTimeout(() => {
+    const text = queryInput.value.trim();
+    if (text.split(/\s+/).filter(Boolean).length >= 9 && text !== lastPrefetchedText) {
+      lastPrefetchedText = text;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'partial', text: text }));
+      }
+    }
+  }, 300);
+});
+
 // Event listeners
 sendBtn.addEventListener('click', sendQueryBtn);
 clearBtn.addEventListener('click', () => {
@@ -5193,10 +5218,61 @@ async def agent_strategies():
         return {"strategies": []}
 
 
+# ─── Typing-time prefetch (REFACTOR_PLAN.md step 03) ────────────────────────
+# ChatGPT starts working when you press Enter; the idea here is to start on
+# your third word instead. The client debounces keystrokes and sends a
+# "partial" message once the input is ≥4 words and idle for ~300ms; we fire
+# retrieval against it in the background. If the eventual real query is close
+# enough (embedding cosine similarity) and classifies to the same tier, its
+# retrieval is already done by the time Enter is pressed.
+_PREFETCH_SIMILARITY_THRESHOLD = float(os.getenv("PREFETCH_SIMILARITY_THRESHOLD", "0.90"))
+
+
+def _cosine_sim(a, b) -> float:
+    import numpy as np
+    a = np.asarray(a, dtype=np.float32)
+    b = np.asarray(b, dtype=np.float32)
+    denom = float(np.linalg.norm(a) * np.linalg.norm(b)) or 1e-9
+    return float(np.dot(a, b) / denom)
+
+
+async def _run_prefetch(text: str, state: dict) -> None:
+    """Runs retrieval against a still-typing partial query; stashes the
+    result + its embedding in `state` for the real query to reuse if close
+    enough. Never raises — a failed prefetch just means no reuse later."""
+    try:
+        from inference.router import classify_tier
+        from retrieval.dense import embed
+        from retrieval.engine import retrieve
+
+        tier = classify_tier(text)
+        # Same 80-word cap conversation/engine.py applies to the real query,
+        # so the prefetch and eventual real retrieval query are normalized
+        # the same way.
+        trimmed = " ".join(text.split()[:80])
+        vec = embed([trimmed], prompt_name="query")[0]
+
+        diagnostics: dict = {}
+        chunks = await retrieve(trimmed, tier, top_k=12, diagnostics=diagnostics)
+
+        state["text"] = trimmed
+        state["tier"] = tier
+        state["embedding"] = vec
+        state["chunks"] = chunks
+        state["diagnostics"] = diagnostics
+        state["ready"] = True
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        log.debug("Prefetch failed for partial query %r: %s", text[:60], e)
+        state["ready"] = False
+
+
 @app.websocket("/ws")
 async def websocket_endpoint(ws: WebSocket):
     await ws.accept()
     session_id = uuid.uuid4().hex
+    prefetch_state: dict = {"ready": False, "task": None}
 
     try:
         while True:
@@ -5210,7 +5286,45 @@ async def websocket_endpoint(ws: WebSocket):
                     continue
                 depth_override = data.get("depth", "")  # from UI depth slider
 
-                meta = {"think_steps": []}
+                # ── Check for a reusable typing-time prefetch ────────────────
+                prefetched = None
+                task = prefetch_state.get("task")
+                if task is not None and not task.done():
+                    try:
+                        await asyncio.wait_for(asyncio.shield(task), timeout=0.3)
+                    except (asyncio.TimeoutError, Exception):
+                        pass  # not ready in time — fall through to normal retrieval
+                if prefetch_state.get("ready") and prefetch_state.get("embedding") is not None:
+                    try:
+                        from retrieval.dense import embed
+                        from inference.router import classify_tier, QueryTier
+                        _depth_map = {
+                            "reflex": QueryTier.REFLEX, "cognition": QueryTier.COGNITION,
+                            "deep_research": QueryTier.DEEP_RESEARCH,
+                        }
+                        # Mirror conversation/engine.py's own depth_override handling
+                        # exactly, so this check reflects the tier stream_response()
+                        # will actually use, not just the auto-classified one.
+                        final_tier = _depth_map.get(depth_override) or classify_tier(query)
+                        query_vec = embed([" ".join(query.split()[:80])], prompt_name="query")[0]
+                        sim = _cosine_sim(query_vec, prefetch_state["embedding"])
+                        if sim >= _PREFETCH_SIMILARITY_THRESHOLD and final_tier == prefetch_state.get("tier"):
+                            prefetched = {
+                                "tier": prefetch_state["tier"],
+                                "chunks": prefetch_state["chunks"],
+                                "diagnostics": prefetch_state["diagnostics"],
+                            }
+                            log.info("Prefetch HIT (sim=%.3f, tier=%s)", sim, prefetch_state["tier"])
+                        else:
+                            log.debug("Prefetch MISS (sim=%.3f, thresh=%.2f, prefetch_tier=%s, final_tier=%s)",
+                                      sim, _PREFETCH_SIMILARITY_THRESHOLD, prefetch_state.get("tier"), final_tier)
+                    except Exception as e:
+                        log.debug("Prefetch reuse check failed: %s", e)
+                elif task is not None:
+                    log.debug("Prefetch not ready at query time (ready=%s)", prefetch_state.get("ready"))
+                prefetch_state["ready"] = False  # consumed either way — next partial starts fresh
+
+                meta = {"think_steps": [], "prefetch_hit": prefetched is not None}
 
                 async def _status_cb(text: str, _ws=ws):
                     try:
@@ -5252,6 +5366,7 @@ async def websocket_endpoint(ws: WebSocket):
                             status_callback=_status_cb,
                             meta=meta,
                             depth_override=depth_override,
+                            prefetched=prefetched,
                         ):
                             if not await _safe_send({"type": "chunk", "text": chunk}):
                                 break  # client disconnected mid-stream
@@ -5282,6 +5397,29 @@ async def websocket_endpoint(ws: WebSocket):
                         "text": "[Conversation engine not initialized]"
                     })
                     await ws.send_json({"type": "done"})
+
+            elif msg_type == "partial":
+                # Typing-time prefetch (step 03): client sends this on a
+                # debounced idle pause once the input is ≥9 words (matches
+                # the client's own gate — see the JS comment on why 9, not
+                # 4: classify_tier()'s hardcoded <=8-word REFLEX short-circuit).
+                # Fire retrieval now so it may already be done by the time
+                # the user presses Enter. Only if nothing is already in
+                # flight — retrieval takes several seconds (measured ~6s
+                # median for COGNITION), and near the end of typing, partials
+                # can arrive faster than that. Cancelling and restarting on
+                # every new partial means the prefetch never gets a chance to
+                # finish before Enter is pressed (measured this directly: 0%
+                # hit rate until this was fixed). An in-flight prefetch is
+                # still useful even if a few more words have been typed since
+                # it started — the similarity check at query time is what
+                # decides whether it's still close enough to reuse.
+                partial_text = data.get("text", "")
+                if len(partial_text.split()) >= 9 and _conversation_engine:
+                    old_task = prefetch_state.get("task")
+                    if old_task is None or old_task.done():
+                        prefetch_state["ready"] = False
+                        prefetch_state["task"] = asyncio.create_task(_run_prefetch(partial_text, prefetch_state))
 
             elif msg_type == "rate":
                 # 👍/👎 explicit feedback → update user profile
