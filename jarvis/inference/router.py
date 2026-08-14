@@ -86,6 +86,18 @@ def _provider_max_input_tokens(provider: Provider, max_tokens: int) -> int:
     return max(0, int(limit - max_tokens - headroom))
 
 
+def _is_auth_failure(exc: BaseException) -> bool:
+    """
+    Auth/permission failures (revoked or invalid key) won't self-heal by
+    waiting, unlike a rate-limit or timeout — confirmed live against Groq's
+    401 invalid_api_key (openai-python surfaces this as AuthenticationError /
+    PermissionDeniedError with .status_code set). Callers use this to park
+    the provider far longer than a transient failure instead of re-entering
+    rotation every ~60s to rediscover the same dead key.
+    """
+    return getattr(exc, "status_code", None) in (401, 403)
+
+
 def _provider_has_key(provider: Provider) -> bool:
     if provider in (Provider.GROQ_KIMI, Provider.GROQ_LLAMA, Provider.GROQ_LLAMA_8B):
         return bool(GROQ_API_KEY)
@@ -162,6 +174,40 @@ _BREVITY_SIGNALS = (
     "eli5", "just tell me", "in a sentence",
 )
 
+_MATH_KEYWORDS = (
+    "prove", "proof", "theorem", "lemma", "corollary", "conjecture",
+    "integral", "derivative", "differential equation", "gradient",
+    "eigenvalue", "eigenvector", "matrix multiplication", "determinant",
+    "fourier transform", "laplace transform", "z-transform",
+    "limit", "convergence", "divergence", "series expansion",
+    "taylor series", "maclaurin", "lagrangian", "hamiltonian",
+    "group theory", "ring theory", "field theory", "topology",
+    "manifold", "homeomorphism", "isomorphism", "bijection",
+    "optimization", "convex", "gradient descent", "lagrange multiplier",
+    "probability distribution", "expected value", "variance", "covariance",
+    "bayes theorem", "markov chain", "monte carlo",
+    "graph theory", "combinatorics", "permutation", "combination",
+    "number theory", "prime", "modular arithmetic",
+)
+
+_SCIENCE_KEYWORDS = (
+    "equation", "formula", "proof", "theorem", "neural", "eeg",
+    "classification", "riemannian", "manifold", "statistical",
+    "signal processing", "wavelet", "fourier", "adhd",
+    "quantum", "relativity", "calculus", "derivative", "integral",
+    "matrix", "vector", "probability", "entropy", "thermodynamics",
+    "electromagnetism", "genetics", "protein", "dna", "rna",
+    "neuroscience", "cognition", "pharmacology", "biochemistry",
+    "topology", "algebra", "geometry", "physics", "chemistry",
+    "biology", "ecology", "evolution", "climate", "astronomy",
+)
+
+# Topics where depth matters more than word count — a 3-word "explain X" about
+# one of these deserves real structure/citations, not the REFLEX 1-3-sentence
+# treatment. Checked before the short-query shortcut below.
+_SUBSTANTIVE_TOPIC_KEYWORDS = frozenset(_MATH_KEYWORDS) | frozenset(_SCIENCE_KEYWORDS)
+
+
 def classify_tier(query: str, has_image: bool = False) -> QueryTier:
     """Heuristic classification into metabolic tier."""
     if has_image:
@@ -180,6 +226,12 @@ def classify_tier(query: str, has_image: bool = False) -> QueryTier:
     # Explicit brevity signals → REFLEX regardless of prefix (user wants a fast answer)
     if any(s in q for s in _BREVITY_SIGNALS):
         return QueryTier.REFLEX
+
+    # A short query about a substantive technical topic ("explain riemannian
+    # manifolds" is 3 words) still needs real retrieval + structure — word
+    # count alone doesn't capture how much a question deserves.
+    if any(kw in q for kw in _SUBSTANTIVE_TOPIC_KEYWORDS) or any(kw in q for kw in CODE_KEYWORDS):
+        return QueryTier.COGNITION
 
     # Short queries (≤ 8 words): even with an explanatory prefix ("what is X?"),
     # there's not enough substance to justify full retrieval.
@@ -219,36 +271,10 @@ def classify_intent(query: str, has_image: bool = False) -> QueryIntent:
     if any(kw in q for kw in CODE_KEYWORDS):
         return QueryIntent.CODE
 
-    math_kw = [
-        "prove", "proof", "theorem", "lemma", "corollary", "conjecture",
-        "integral", "derivative", "differential equation", "gradient",
-        "eigenvalue", "eigenvector", "matrix multiplication", "determinant",
-        "fourier transform", "laplace transform", "z-transform",
-        "limit", "convergence", "divergence", "series expansion",
-        "taylor series", "maclaurin", "lagrangian", "hamiltonian",
-        "group theory", "ring theory", "field theory", "topology",
-        "manifold", "homeomorphism", "isomorphism", "bijection",
-        "optimization", "convex", "gradient descent", "lagrange multiplier",
-        "probability distribution", "expected value", "variance", "covariance",
-        "bayes theorem", "markov chain", "monte carlo",
-        "graph theory", "combinatorics", "permutation", "combination",
-        "number theory", "prime", "modular arithmetic",
-    ]
-    if any(kw in q for kw in math_kw):
+    if any(kw in q for kw in _MATH_KEYWORDS):
         return QueryIntent.MATH
 
-    science_kw = [
-        "equation", "formula", "proof", "theorem", "neural", "eeg",
-        "classification", "riemannian", "manifold", "statistical",
-        "signal processing", "wavelet", "fourier", "adhd",
-        "quantum", "relativity", "calculus", "derivative", "integral",
-        "matrix", "vector", "probability", "entropy", "thermodynamics",
-        "electromagnetism", "genetics", "protein", "dna", "rna",
-        "neuroscience", "cognition", "pharmacology", "biochemistry",
-        "topology", "algebra", "geometry", "physics", "chemistry",
-        "biology", "ecology", "evolution", "climate", "astronomy",
-    ]
-    if any(kw in q for kw in science_kw):
+    if any(kw in q for kw in _SCIENCE_KEYWORDS):
         return QueryIntent.SCIENCE
 
     # Explanatory questions that need a deep, accurate answer
@@ -576,8 +602,8 @@ class Router:
                 force_offline=self._force_offline,
             )
 
-        log.info("Routing query (intent=%s) → provider=%s thinking_budget=%s max_tokens=%d temp=%.2f",
-                 intent.value, provider.value, thinking_budget, max_tokens, temperature)
+        log.info("Routing query (intent=%s) → provider=%s thinking_budget=%s max_tokens=%d temp=%.2f context_len=%d",
+                 intent.value, provider.value, thinking_budget, max_tokens, temperature, context_len)
         # Signal to UI that a diagram visualization would be helpful
         self._last_visualize_hint = intent in (QueryIntent.SCIENCE, QueryIntent.MATH)
 
@@ -789,7 +815,7 @@ class Router:
 
         except Exception as e:
             log.error("Provider %s failed: %s", provider, e)
-            self._limiter.failure(provider.value)
+            self._limiter.failure(provider.value, permanent=_is_auth_failure(e))
 
             fallback_candidates = _unique_available(
                 _candidates_for_intent(intent) + _fallback_chain + _long_candidates()
@@ -833,7 +859,7 @@ class Router:
                     return
                 except Exception as fb_err:
                     log.warning("Fallback %s also failed: %s", fallback.value, fb_err)
-                    self._limiter.failure(fallback.value)
+                    self._limiter.failure(fallback.value, permanent=_is_auth_failure(fb_err))
                     continue
 
         # All providers exhausted — yield a visible error so UI doesn't go blank

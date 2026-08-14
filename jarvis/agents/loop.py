@@ -555,36 +555,24 @@ class MinimalAgentLoop:
         except Exception as e:
             return ToolResult(success=False, error=str(e), tool="edit", duration_ms=(time.time()-start)*1000)
 
-    def _tool_bash(self, command: str, timeout: int = 30) -> ToolResult:
-        """Execute bash command with security checks."""
+    async def _tool_bash(self, command: str, timeout: int = 30) -> ToolResult:
+        """Execute bash command via the sandboxed allowlist environment (exec, not shell — no injection surface)."""
         start = time.time()
         try:
-            # Security: block dangerous commands
-            dangerous = ["rm -rf /", "dd if=", "mkfs", ":(){:|:&};:", "curl http", "wget http"]
-            for pattern in dangerous:
-                if pattern in command:
-                    return ToolResult(success=False, error=f"Command blocked: {pattern}", tool="bash")
-
-            import subprocess
-            result = subprocess.run(
+            from agents.environment import run_command
+            result = await run_command(
                 command,
-                shell=True,
-                capture_output=True,
-                text=True,
                 timeout=timeout,
-                cwd=str(WORKSPACE_DIR)
+                cwd=str(self.project_path or WORKSPACE_DIR),
             )
-
             output = result.stdout[:100_000] + (result.stderr[:50_000] if result.stderr else "")
             return ToolResult(
-                success=result.returncode == 0,
+                success=result.success,
                 content=output,
-                error=f"Exit code: {result.returncode}" if result.returncode != 0 else "",
+                error=f"Exit code: {result.exit_code}" if not result.success else "",
                 tool="bash",
-                duration_ms=(time.time()-start)*1000
+                duration_ms=result.duration_ms,
             )
-        except subprocess.TimeoutExpired:
-            return ToolResult(success=False, error="Command timed out", tool="bash", duration_ms=(time.time()-start)*1000)
         except Exception as e:
             return ToolResult(success=False, error=str(e), tool="bash", duration_ms=(time.time()-start)*1000)
 
@@ -677,7 +665,9 @@ class MinimalAgentLoop:
         if self.project_path:
             allowed_roots.append(self.project_path.resolve())
 
-        if any(str(full_path).startswith(str(r)) for r in allowed_roots):
+        # Path-segment containment, not string prefix — "workspace_backup" must
+        # not pass a check meant to allow only "workspace" and its children.
+        if any(full_path.is_relative_to(r) for r in allowed_roots):
             return full_path
 
         log.warning("Path outside allowed roots, redirecting: %s", full_path)
@@ -693,10 +683,12 @@ class MinimalAgentLoop:
         try:
             from agents.verification import lint_and_fix
             full_path = self._resolve_path(path)
-            result = await lint_and_fix(str(full_path))
+            results = await lint_and_fix(str(full_path))
+            success = all(r.passed for r in results)
+            issues = [issue for r in results for issue in r.issues][:20]
             return ToolResult(
-                success=result.passed,
-                content=json.dumps({"passed": result.passed, "issues": result.issues[:20], "fixed": result.auto_fixed}),
+                success=success,
+                content=json.dumps({"passed": success, "issues": issues, "by_tool": {r.tool: r.passed for r in results}}),
                 tool="lint",
                 duration_ms=(time.time()-start)*1000
             )
@@ -727,8 +719,8 @@ class MinimalAgentLoop:
             full_path = self._resolve_path(path)
             result = await run_tests(str(full_path))
             return ToolResult(
-                success=result.passed,
-                content=json.dumps({"passed": result.passed, "output": result.output[:5000]}),
+                success=result.success,
+                content=json.dumps({"passed": result.passed, "failed": result.failed, "errors": result.errors, "output": result.output[:5000]}),
                 tool="test",
                 duration_ms=(time.time()-start)*1000
             )

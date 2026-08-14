@@ -169,7 +169,7 @@ class ConversationEngine:
         )
         return merged[:limit]
 
-    def _memory_recall_bundle(self, raw_query: str) -> tuple[list[dict], list[str]]:
+    def _memory_recall_bundle(self, raw_query: str, top_k: int = 8) -> tuple[list[dict], list[str]]:
         """
         Recall episodic memory with a second pass that uses focus history and
         KG expansion to surface prior interactions more reliably.
@@ -179,8 +179,8 @@ class ConversationEngine:
         graph_terms = expand_query_with_graph(raw_query, top_n=4)
         entity_filter = list(dict.fromkeys(focus_terms[-6:] + graph_terms))
 
-        primary_hits = recall(raw_query, top_k=8, min_score=min_mem_score)
-        if len(primary_hits) >= 6 or not entity_filter:
+        primary_hits = recall(raw_query, top_k=top_k, min_score=min_mem_score)
+        if len(primary_hits) >= min(6, top_k) or not entity_filter:
             return primary_hits, graph_terms
 
         augmented_parts = [raw_query] + focus_terms[-4:] + graph_terms[:4]
@@ -191,11 +191,11 @@ class ConversationEngine:
         )
         secondary_hits = recall(
             augmented_query,
-            top_k=8,
+            top_k=top_k,
             min_score=max(0.12, min_mem_score - 0.05),
             entity_filter=entity_filter,
         )
-        return self._merge_memory_hits(primary_hits, secondary_hits, limit=8), graph_terms
+        return self._merge_memory_hits(primary_hits, secondary_hits, limit=top_k), graph_terms
 
     @classmethod
     def _prioritize_context_chunks(cls, chunks: list[dict], intent) -> list[dict]:
@@ -837,6 +837,33 @@ class ConversationEngine:
         }
         tier_top_k = _TIER_TOP_K.get(tier, 12)
 
+        # Tier-aware memory/KG context budget — mirrors _TIER_TOP_K above.
+        # Previously memory recall (top_k=8) and KG lookup (1200 chars) ran at
+        # full cost on every tier, including REFLEX. Measured directly: a
+        # REFLEX "what is 9+9" query built a ~1574-token prompt purely from
+        # this always-on context, and the local MLX model's prefill cost for
+        # that (confirmed independently: ~7s for a 1039-token prompt vs ~2s
+        # for 19 tokens) is what made an arithmetic question take 13s+ instead
+        # of the near-instant response REFLEX tier exists to provide.
+        _MEMORY_TOP_K = {
+            QueryTier.REFLEX:        3,
+            QueryTier.COGNITION:     8,
+            QueryTier.DEEP_RESEARCH: 8,
+        }
+        _MEMORY_CTX_CHARS = {
+            QueryTier.REFLEX:        600,
+            QueryTier.COGNITION:     2000,
+            QueryTier.DEEP_RESEARCH: 2000,
+        }
+        _KG_CTX_CHARS = {
+            QueryTier.REFLEX:        400,
+            QueryTier.COGNITION:     1200,
+            QueryTier.DEEP_RESEARCH: 1200,
+        }
+        memory_top_k  = _MEMORY_TOP_K.get(tier, 8)
+        memory_chars  = _MEMORY_CTX_CHARS.get(tier, 2000)
+        kg_chars      = _KG_CTX_CHARS.get(tier, 1200)
+
         await emit_think_step("→", "retrieve",
                               f"budget {retrieval_budget:.0f}s · 80+ sources · top {tier_top_k}")
         retrieval_probe: dict = {}
@@ -1066,6 +1093,18 @@ class ConversationEngine:
 
         await emit_think_step("→", "generating", f"{tier.value} · {intent.value}")
         full_response = ""
+        # The model appends an <!--EDU_JSON...EDU_JSON--> block for the memory
+        # layer to harvest (see EDU_SUFFIX / _store_edus_async below). That's
+        # internal bookkeeping, not part of the answer — every caller of this
+        # generator (WS chat, /query, OpenClaw) just forwards yielded chunks
+        # straight to the user, and nothing re-sends a cleaned copy afterward,
+        # so previously the raw JSON blob streamed straight into the chat and
+        # sat there permanently. Withhold it here instead of relying on each
+        # caller to strip it — a rolling lookback buffer catches the marker
+        # even if it's split across two streamed chunks.
+        _EDU_MARKER = "<!--EDU_JSON"
+        edu_started = False
+        pending = ""
         async for chunk in self._router.stream(
             raw_query,
             messages,
@@ -1077,7 +1116,22 @@ class ConversationEngine:
             if self._state == State.INTERRUPTED:
                 break
             full_response += chunk
-            yield chunk
+            if edu_started:
+                continue
+            pending += chunk
+            marker_pos = pending.find(_EDU_MARKER)
+            if marker_pos != -1:
+                if marker_pos > 0:
+                    yield pending[:marker_pos]
+                edu_started = True
+                pending = ""
+                continue
+            safe_len = len(pending) - (len(_EDU_MARKER) - 1)
+            if safe_len > 0:
+                yield pending[:safe_len]
+                pending = pending[safe_len:]
+        if pending and not edu_started:
+            yield pending
 
         response_sources: list[dict] = []
         if full_response:
@@ -1193,12 +1247,17 @@ class ConversationEngine:
             self._update_focus_stack(focus_text)
 
             # ── Hyperpersonalization background tasks ─────────────────────
-            # Update user profile preferences from this interaction
-            self._profile.update_from_query(
-                raw_query,
-                response_length=len(clean_response),
-                tier=tier.value,
-                domain=domain,
+            # Update user profile preferences from this interaction (sync SQLite
+            # work — backgrounded off the shared event loop, same pattern as
+            # agents/heartbeat.py's apply_temporal_decay call)
+            asyncio.create_task(
+                asyncio.to_thread(
+                    self._profile.update_from_query,
+                    raw_query,
+                    response_length=len(clean_response),
+                    tier=tier.value,
+                    domain=domain,
+                )
             )
             # Extract semantic facts about the user (async, fast model)
             asyncio.create_task(
@@ -1904,11 +1963,41 @@ class ConversationEngine:
         else:
             depth_instr = _FORMAT_INSTR.get(format_hint, _FORMAT_INSTR["prose"])
 
+        # ── REFLEX: minimal, near-static prompt ──────────────────────────────
+        # This tier routes to the local MLX model specifically to prefix-cache
+        # the system prompt (see engine.py's provider_override comment) — but
+        # that only pays off if the prompt is actually small and stable across
+        # calls. Profile/familiar/procedural/domain/KG context, retrieved-chunk
+        # citations, and the full formatting-rules block are all sized for
+        # COGNITION/DEEP_RESEARCH answers and add nothing to a 1-3 sentence
+        # reply; worse, an unrelated retrieved chunk was getting cited as a
+        # "Source" on pure arithmetic questions since REFLEX has no relevance
+        # floor. Measured: this cut a "what is 9+9" prompt from ~1500 tokens
+        # (~10s local prefill) to well under 200.
+        if tier == QueryTier.REFLEX:
+            lines = [
+                "You are Jarvis, a fast and direct AI assistant.",
+                f"- {depth_instr}",
+                "- Answer from what you already know. No citations, no **Sources:** block — just answer.",
+                "- Never open with 'Certainly!', 'Great question!', or similar filler.",
+            ]
+            if memory_ctx.strip():
+                lines += ["", memory_ctx.strip()[:400]]
+            return "\n".join(lines)
+
         # ── Citation instruction ─────────────────────────────────────────────
+        # Explicit about the ONLY acceptable format and what NOT to do — the
+        # frontend's citation popovers/links only recognize bracketed integers
+        # matching the numbered Sources list; an author-year style citation
+        # like "【Manninen_2022】" renders as inert plain text, not a link,
+        # even though it looks superficially like a real citation.
         citation_instr = (
-            "Cite retrieved context inline as [1], [2] etc. "
-            "Every nontrivial factual paragraph must carry at least one inline citation when evidence exists. "
-            "End with a **Sources:** block listing only the sources you actually cited."
+            "Cite retrieved context inline using ONLY bracketed integers matching the numbered "
+            "**Sources:** list — [1], [2], [3], etc. Do NOT use author-year citations, footnote-style "
+            "citations, or any other bracket style (e.g. never (Author, 2022) or 【Author_2022】) — "
+            "only [1]-style numbers render as clickable links; anything else is dead text to the reader. "
+            "Every nontrivial factual paragraph must carry at least one inline [N] citation when evidence exists. "
+            "End with a **Sources:** block listing only the sources you actually cited, numbered to match."
             if context_parts else
             "Answer from training knowledge. Flag genuine uncertainty explicitly — never hallucinate."
         )
@@ -2000,6 +2089,12 @@ class ConversationEngine:
             f"- {citation_instr}",
             "- Use LaTeX ($$...$$) for equations. Use ```mermaid for diagrams. "
               "Use ```language for all code blocks.",
+            "- When comparing or presenting numeric data (benchmarks, trends, distributions, "
+              "counts across categories), render it as an actual chart instead of a prose table: "
+              "a ```chart fenced block containing JSON of the form "
+              '{"type": "bar|line|scatter|pie|doughnut|radar", "title": "optional", '
+              '"labels": ["A","B",...], "datasets": [{"label": "Series", "data": [1,2,...]}]}. '
+              "Use this whenever the data is genuinely comparable/numeric — not for every list.",
             "- Never open with 'Certainly!', 'Great question!', 'Of course!', or similar. "
               "Never close with 'I hope this helps' or similar filler.",
             "- If the user's framing contains a questionable premise, correct it directly before elaborating.",
