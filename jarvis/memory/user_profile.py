@@ -142,6 +142,16 @@ class UserProfileEngine:
         new_val = current + delta * strength
         self._set_pref(key, new_val)
 
+    def _set_counter(self, key: str, value: float):
+        """Like _set_pref but for unbounded counters (e.g. query_count) — no 0-1 clamp."""
+        with sqlite3.connect(self._db_path) as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO preferences (key, value, updated) VALUES (?, ?, ?)",
+                (key, value, time.time())
+            )
+            conn.commit()
+        self._cache[key] = value
+
     # ── Query-time update ──────────────────────────────────────────────────────
 
     def update_from_query(
@@ -201,9 +211,8 @@ class UserProfileEngine:
                 conn.commit()
 
         # ── Query count ───────────────────────────────────────────────────────
-        self._nudge("query_count", +1.0, strength=1.0)  # direct increment via nudge hack
         count = self._cache.get("query_count", 0.0) + 1
-        self._set_pref("query_count", min(count, 999_999))
+        self._set_counter("query_count", min(count, 999_999))
 
         # Reload domains cache
         with sqlite3.connect(self._db_path) as conn:

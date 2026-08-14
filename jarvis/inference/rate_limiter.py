@@ -101,8 +101,18 @@ class ProviderState:
     def record_success(self):
         self.consecutive_failures = 0
 
-    def record_failure(self):
+    def record_failure(self, *, permanent: bool = False):
         self.consecutive_failures += 1
+        if permanent:
+            # Auth/permission failure (dead or revoked key) — won't self-heal by
+            # waiting, so don't burn 5 more requests rediscovering that every
+            # query. Park it far longer than a transient rate-limit/timeout.
+            self.open_until = time.time() + 1800   # 30-minute cooldown
+            log.warning(
+                "Circuit breaker OPEN for %s — auth failure (dead key). Retry at +30min",
+                self.name,
+            )
+            return
         if self.consecutive_failures >= 6:
             self.open_until = time.time() + 60   # 1-minute cooldown (was 5 min, 3 failures)
             log.warning(
@@ -138,10 +148,10 @@ class RateLimiter:
         if state:
             state.record_success()
 
-    def failure(self, provider: str):
+    def failure(self, provider: str, *, permanent: bool = False):
         state = self._states.get(provider)
         if state:
-            state.record_failure()
+            state.record_failure(permanent=permanent)
 
     def is_healthy(self, provider: str) -> bool:
         state = self._states.get(provider)

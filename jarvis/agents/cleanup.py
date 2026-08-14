@@ -447,8 +447,16 @@ class ShutdownManager:
 _shutdown_manager = ShutdownManager()
 
 # Register shutdown handlers
-def _setup_shutdown():
-    """Setup shutdown handlers."""
+def setup_shutdown_handlers():
+    """
+    Register the process's SIGTERM/SIGINT/atexit shutdown handlers.
+
+    Call this explicitly and exactly once, from the main thread, early in the
+    real entry point (main.py) — it used to fire as an import-time side effect
+    of agents/__init__.py's barrel import, which meant graceful shutdown only
+    existed by accident, and only in processes where something happened to
+    import the agents package (main.py itself never did). Idempotent.
+    """
     import threading
     import signal
 
@@ -457,7 +465,7 @@ def _setup_shutdown():
 
     # FastAPI/Uvicorn can import the agent stack from a background thread.
     # Python only allows process signal registration from the main thread, so
-    # we skip that part when the package is imported elsewhere.
+    # we skip that part when called elsewhere.
     if threading.current_thread() is threading.main_thread():
         signal.signal(signal.SIGTERM, signal_handler)
         signal.signal(signal.SIGINT, signal_handler)
@@ -473,8 +481,6 @@ def _setup_shutdown():
             pass  # no running loop at interpreter exit — nothing to clean up
 
     atexit.register(_atexit_shutdown)
-
-_setup_shutdown()
 
 # ═══════════════════════════════════════════════════════════════════
 # LOG ROTATION

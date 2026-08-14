@@ -215,19 +215,38 @@ class ConceptTracker:
             # Infer quality from query type:
             # If user explicitly asks about X → quality=2 (needed help)
             # If user used X correctly in question → quality=4
+            # ...unless the user is a globally-established expert asking about
+            # a concept THIS tracker already has at expert-level mastery — that
+            # reads as a natural clarifying question, not a genuine SM-2 recall
+            # failure, and shouldn't reset repetitions/easiness the same way.
+            from memory.user_profile import get_profile
+            is_global_expert = get_profile().summary().get("expertise", 0.5) >= 0.65
+
             q_lower = query.lower()
             for concept in concepts:
                 c_lower = concept.lower()
                 if c_lower in q_lower and "what is" not in q_lower and "explain" not in q_lower:
                     quality = 4   # used concept correctly
                 elif c_lower in q_lower:
-                    quality = 2   # asked about it — needed explanation
+                    if is_global_expert and self._get_mastery(concept) >= MASTERY_EXPERT:
+                        quality = 4   # expert revisiting something already mastered — not a failure
+                    else:
+                        quality = 2   # asked about it — needed explanation
                 else:
                     quality = 3   # passive exposure
                 self.record_exposure(concept, domain=domain, quality=quality)
             log.debug("ConceptTracker: %d concepts updated for domain=%s", len(concepts), domain)
         except Exception as e:
             log.debug("ConceptTracker update error: %s", e)
+
+    def _get_mastery(self, concept: str) -> float:
+        """Current mastery score for a single concept, or 0.0 if never seen."""
+        concept = concept.lower().strip()
+        with sqlite3.connect(self._db) as conn:
+            row = conn.execute(
+                "SELECT mastery FROM concepts WHERE name = ?", (concept,)
+            ).fetchone()
+        return row[0] if row else 0.0
 
     # ── Review scheduling ──────────────────────────────────────────────────────
 

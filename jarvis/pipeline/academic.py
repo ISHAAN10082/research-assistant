@@ -91,6 +91,7 @@ async def _search_semantic_scholar(query: str) -> list[dict]:
         for p in papers:
             p["_source"] = "semantic_scholar"
             p["_query"]  = query
+            p["doi"] = (p.get("externalIds") or {}).get("DOI", "")
         return papers
     except Exception as e:
         log.debug("SemanticScholar error for '%s': %s", query, e)

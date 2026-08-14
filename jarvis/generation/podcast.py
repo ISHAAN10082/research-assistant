@@ -12,7 +12,7 @@ import uuid
 from pathlib import Path
 from typing import Optional, Callable, Any, Dict
 
-from inference.router import estimate_messages_tokens
+from inference.router import estimate_messages_tokens, QueryTier
 
 log = logging.getLogger(__name__)
 
@@ -62,9 +62,31 @@ async def generate_podcast(
     try:
         await _emit(f"Generating podcast script for: {topic}")
 
+        # Ground the script in the user's own KB — previously this went
+        # straight to the LLM with just the bare topic string, producing a
+        # fluent podcast about the topic in general rather than about what's
+        # actually in the user's notes/research.
+        kb_context = ""
+        try:
+            from retrieval.engine import retrieve
+            chunks = await retrieve(topic, QueryTier.COGNITION, top_k=8)
+            kb_context = "\n\n".join(
+                c.get("text", "")[:800] for c in chunks if c.get("text")
+            )
+        except Exception as e:
+            log.debug("Podcast KB retrieval skipped: %s", e)
+
+        grounding = (
+            f"\n\nGround the discussion in this material from the user's own "
+            f"knowledge base — reference it specifically rather than speaking "
+            f"generically about the topic:\n\n{kb_context}"
+            if kb_context else ""
+        )
+
         # System prompt for podcast script generation
         system_prompt = f"""You are writing a podcast script for two speakers: HOST and EXPERT.
 Create a natural, engaging {duration_minutes}-minute podcast about: {topic}
+{grounding}
 
 Output ONLY valid JSON (no markdown), exactly this structure:
 {{
@@ -136,7 +158,7 @@ Keep each segment 1-3 sentences. Aim for 15-25 segments total."""
                     # Slightly higher pitch and slower rate for expert
                     voice_kwargs = {"pitch": 1.1, "speed": 0.9}
 
-                _emit(f"Synthesizing segment {i+1}/{len(segments)} ({speaker})...")
+                await _emit(f"Synthesizing segment {i+1}/{len(segments)} ({speaker})...")
 
                 # Synthesize this segment
                 wav_path = await _synthesize_segment(
@@ -147,13 +169,13 @@ Keep each segment 1-3 sentences. Aim for 15-25 segments total."""
 
             if wav_files:
                 # Concatenate WAV files
-                _emit("Concatenating audio segments...")
+                await _emit("Concatenating audio segments...")
                 audio_file = await _concatenate_audio(wav_files, title)
 
         except ImportError:
-            _emit("Kokoro TTS not available, saving script only")
+            await _emit("Kokoro TTS not available, saving script only")
         except Exception as e:
-            _emit(f"TTS synthesis error: {e}, saving script only")
+            await _emit(f"TTS synthesis error: {e}, saving script only")
 
         # Save script as backup
         script_filename = f"podcast_{uuid.uuid4().hex[:8]}.json"
@@ -161,7 +183,7 @@ Keep each segment 1-3 sentences. Aim for 15-25 segments total."""
         with open(script_path, "w") as f:
             json.dump(script_data, f, indent=2)
 
-        _emit(f"Podcast generation complete: {title}")
+        await _emit(f"Podcast generation complete: {title}")
 
         # Return result
         if audio_file:
@@ -181,13 +203,13 @@ Keep each segment 1-3 sentences. Aim for 15-25 segments total."""
             }
 
     except json.JSONDecodeError as e:
-        _emit(f"Failed to parse script JSON: {e}")
+        await _emit(f"Failed to parse script JSON: {e}")
         return {
             "error": f"Script parsing failed: {e}",
             "type": "error",
         }
     except Exception as e:
-        _emit(f"Podcast generation error: {e}")
+        await _emit(f"Podcast generation error: {e}")
         return {
             "error": str(e),
             "type": "error",

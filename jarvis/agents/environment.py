@@ -59,10 +59,16 @@ def _validate_cwd(cwd: str | None) -> str | None:
     if cwd is None:
         return None
     resolved = Path(cwd).resolve()
-    # Block obvious escapes — must be under /Users, /tmp, or /var
-    home = Path.home().resolve()
-    safe_prefixes = (str(home), "/tmp", "/var/folders")
-    if not any(str(resolved).startswith(p) for p in safe_prefixes):
+    # Block obvious escapes — must be under /Users, /tmp, or /var. Roots are
+    # resolved too (macOS symlinks /tmp -> /private/tmp, /var -> /private/var),
+    # and containment is path-segment-aware, not a string prefix — a sibling
+    # like "workspace_backup" must not pass a check meant for "workspace".
+    safe_roots = (
+        Path.home().resolve(),
+        Path("/tmp").resolve(),
+        Path("/var/folders").resolve(),
+    )
+    if not any(resolved.is_relative_to(root) for root in safe_roots):
         log.warning("Blocked cwd outside safe prefix: %s", cwd)
         return None
     return str(resolved)

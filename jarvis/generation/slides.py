@@ -12,7 +12,7 @@ import uuid
 from pathlib import Path
 from typing import Optional, Callable, Any, Dict
 
-from inference.router import estimate_messages_tokens
+from inference.router import estimate_messages_tokens, QueryTier
 
 log = logging.getLogger(__name__)
 
@@ -75,8 +75,29 @@ async def generate_slides(
     try:
         await _emit(f"Generating {n_slides}-slide presentation on: {topic}")
 
+        # Ground the outline in the user's own KB — previously this went
+        # straight to the LLM with just the bare topic string, producing a
+        # generic deck rather than one reflecting the user's actual notes.
+        kb_context = ""
+        try:
+            from retrieval.engine import retrieve
+            chunks = await retrieve(topic, QueryTier.COGNITION, top_k=8)
+            kb_context = "\n\n".join(
+                c.get("text", "")[:800] for c in chunks if c.get("text")
+            )
+        except Exception as e:
+            log.debug("Slides KB retrieval skipped: %s", e)
+
+        grounding = (
+            f"\n\nGround the slides in this material from the user's own "
+            f"knowledge base — reference it specifically rather than staying "
+            f"generic about the topic:\n\n{kb_context}\n"
+            if kb_context else ""
+        )
+
         # System prompt for slide generation
         system_prompt = f"""Create a {n_slides}-slide presentation on: {topic}
+{grounding}
 Output ONLY valid JSON:
 {{
   "title": "Main title",
@@ -146,7 +167,7 @@ Output ONLY valid JSON:
         # Generate markdown outline as fallback
         markdown_file = await _create_markdown_outline(title, slides)
 
-        _emit(f"Presentation generation complete: {title}")
+        await _emit(f"Presentation generation complete: {title}")
 
         # Return result
         if pptx_file:

@@ -49,7 +49,12 @@ class StrategyRecommendation:
     specific_prescriptions: List[str]
     risks_identified: List[str]
     time_horizon: str
-    confidence: float
+    # Was `confidence: float`, always the literal constant 0.75 — rendered as
+    # a precise-looking "75%" for every recommendation regardless of content.
+    # This isn't a computed confidence score (no LLM or model ever produces
+    # it); it's fixed-template application of documented doctrine. A string
+    # provenance marker can't be mistaken for a number the way a float could.
+    provenance: str = "fixed_template_doctrine"
 
 
 @dataclass
@@ -714,7 +719,6 @@ class AncientWisdomStrategyEngine:
             specific_prescriptions=specific_prescriptions,
             risks_identified=risks,
             time_horizon=time_horizon,
-            confidence=0.75
         )
 
     async def analyze_async(self, challenge: str, stream_callback=None) -> str:
@@ -792,7 +796,9 @@ class AncientWisdomStrategyEngine:
 
     def find_divergence_points(self, recommendations: List[StrategyRecommendation]) -> List[str]:
         """
-        Identify where frameworks conflict.
+        Fixed set of illustrative framework tensions — does not read
+        `recommendations` and is identical for every call. Real per-challenge
+        divergence detection is future work (see analyze_async's docstring).
         """
         # Example divergences between frameworks
         divergences = [
@@ -807,7 +813,9 @@ class AncientWisdomStrategyEngine:
     def generate_synthesis(self, challenge: str, recommendations: List[StrategyRecommendation],
                           convergence_zones: List[str]) -> str:
         """
-        Generate overall synthesized strategy.
+        Fixed prose template — only `challenge` and the first 3
+        `convergence_zones` actually interpolate; `recommendations` isn't
+        read. Not a generated synthesis of the specific analysis above it.
         """
         if not convergence_zones:
             return "No clear consensus; exercise judgment and adapt to emerging information."
@@ -838,7 +846,9 @@ class AncientWisdomStrategyEngine:
 
     def generate_contrarian_view(self, recommendations: List[StrategyRecommendation]) -> str:
         """
-        Generate the strategy that goes against consensus.
+        Fixed text — `recommendations` isn't read. The same Machiavellian
+        counter-argument is returned regardless of what was actually
+        recommended above it.
         """
         return """
         Contrarian View:
@@ -916,6 +926,9 @@ class AncientWisdomStrategyEngine:
 ================================================================================
 ANCIENT WISDOM STRATEGY SYNTHESIS
 ================================================================================
+This applies each thinker's documented doctrine to your challenge via fixed
+templates — it is not a live analysis and does not read or weigh your specific
+situation beyond the keyword-based framework selection above.
 
 CHALLENGE: {matrix.challenge}
 CHALLENGE TYPE: {matrix.challenge_type.value.upper()}
@@ -940,7 +953,6 @@ FRAMEWORK ANALYSES
    {chr(10).join(['   • ' + r for r in rec.risks_identified])}
 
    Time Horizon: {rec.time_horizon.upper()}
-   Confidence: {rec.confidence * 100:.0f}%
 
    Quote: "{rec.framework.key_quote}"
    Source: {rec.framework.source_text}

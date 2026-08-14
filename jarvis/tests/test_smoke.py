@@ -857,5 +857,158 @@ class TestRerankerConfig(unittest.TestCase):
         )
 
 
+class TestCircuitBreakerAuthFailures(unittest.TestCase):
+    """A dead/revoked API key (401/403) will never self-heal by waiting, unlike
+    a rate-limit or timeout — confirmed live against Groq's 401 invalid_api_key.
+    Treating it like a transient failure meant every provider re-entered
+    rotation ~60s after its 6th failure and paid the same failure cost again."""
+
+    def test_transient_failure_needs_six_strikes(self):
+        from inference.rate_limiter import ProviderState
+        state = ProviderState(name="test_provider", tpm_limit=10**9, rpm_limit=10**9)
+        for _ in range(5):
+            state.record_failure()
+            self.assertFalse(state.is_circuit_open())
+        state.record_failure()
+        self.assertTrue(state.is_circuit_open())
+
+    def test_auth_failure_opens_circuit_immediately(self):
+        from inference.rate_limiter import ProviderState
+        state = ProviderState(name="test_provider", tpm_limit=10**9, rpm_limit=10**9)
+        state.record_failure(permanent=True)
+        self.assertTrue(state.is_circuit_open())
+
+    def test_auth_failure_cooldown_far_exceeds_transient_cooldown(self):
+        from inference.rate_limiter import ProviderState
+        transient = ProviderState(name="transient", tpm_limit=10**9, rpm_limit=10**9)
+        for _ in range(6):
+            transient.record_failure()
+        auth = ProviderState(name="auth_dead", tpm_limit=10**9, rpm_limit=10**9)
+        auth.record_failure(permanent=True)
+        self.assertGreater(auth.open_until, transient.open_until)
+
+    def test_router_classifies_openai_auth_errors_as_permanent(self):
+        from inference.router import _is_auth_failure
+        auth_err = Exception("Error code: 401 - invalid_api_key")
+        auth_err.status_code = 401
+        self.assertTrue(_is_auth_failure(auth_err))
+
+        forbidden_err = Exception("Error code: 403 - permission denied")
+        forbidden_err.status_code = 403
+        self.assertTrue(_is_auth_failure(forbidden_err))
+
+        rate_limit_err = Exception("Error code: 429 - rate limited")
+        rate_limit_err.status_code = 429
+        self.assertFalse(_is_auth_failure(rate_limit_err))
+
+        timeout_err = TimeoutError("Provider produced no output (stream idle)")
+        self.assertFalse(_is_auth_failure(timeout_err))
+
+
+class TestWebSocketEndpoint(unittest.TestCase):
+    """
+    /ws had zero test coverage despite being the handler every recent
+    feature (typing-prefetch, the reasoning-trace panel, the deduplicated
+    _make_status_cb) keeps landing in — this is the gate the frontend
+    refactor's own plan required before touching it further.
+    """
+
+    def setUp(self):
+        import output.web_ui as web_ui
+        self.web_ui = web_ui
+        self._orig_engine = web_ui._conversation_engine
+        # Both fire real side effects otherwise: _send_follow_ups makes a
+        # genuine LLM API call, _save_session_turn writes to the user's
+        # real ~/.jarvis/sessions/ directory.
+        self._save_patch = mock.patch.object(
+            web_ui, "_save_session_turn", new=mock.AsyncMock(return_value=None)
+        )
+        self._followup_patch = mock.patch.object(
+            web_ui, "_send_follow_ups", new=mock.AsyncMock(return_value=None)
+        )
+        self._save_patch.start()
+        self._followup_patch.start()
+
+    def tearDown(self):
+        self.web_ui._conversation_engine = self._orig_engine
+        self._save_patch.stop()
+        self._followup_patch.stop()
+
+    def test_query_streams_think_step_chunks_and_done(self):
+        """
+        End-to-end through the real /ws handler (not a direct function call):
+        a query message should produce the harvested think_step, both text
+        chunks in order, and a final done — proving _make_status_cb's
+        dedup (Phase 4.5) actually works over a real WebSocket round-trip,
+        not just when called directly.
+        """
+        from fastapi.testclient import TestClient
+
+        class FakeEngine:
+            async def stream_response(self, query, session_id, status_callback=None,
+                                       meta=None, **kwargs):
+                self.seen_query = query
+                if status_callback:
+                    await status_callback(json.dumps(
+                        {"type": "think_step", "label": "searching", "icon": "🔍"}
+                    ))
+                yield "Hello, "
+                yield "world."
+                if meta is not None:
+                    meta["response_text"] = "Hello, world."
+
+        fake_engine = FakeEngine()
+        self.web_ui._conversation_engine = fake_engine
+
+        client = TestClient(self.web_ui.app)
+        with client.websocket_connect("/ws") as ws:
+            ws.send_json({"type": "query", "text": "hi there"})
+            messages = [ws.receive_json() for _ in range(4)]
+
+        types = [m.get("type") for m in messages]
+        self.assertEqual(fake_engine.seen_query, "hi there")
+        self.assertIn("think_step", types)
+        self.assertEqual([m for m in messages if m.get("type") == "think_step"][0]["label"], "searching")
+        self.assertEqual(types.count("chunk"), 2)
+        chunks = [m["text"] for m in messages if m.get("type") == "chunk"]
+        self.assertEqual(chunks, ["Hello, ", "world."])
+        self.assertIn("done", types)
+
+    def test_empty_query_does_not_crash_the_connection(self):
+        """A blank query hits `continue` in the handler — confirm the
+        connection survives it and can still serve a real query after."""
+        from fastapi.testclient import TestClient
+
+        class FakeEngine:
+            async def stream_response(self, query, session_id, status_callback=None,
+                                       meta=None, **kwargs):
+                yield "ok"
+                if meta is not None:
+                    meta["response_text"] = "ok"
+
+        self.web_ui._conversation_engine = FakeEngine()
+        client = TestClient(self.web_ui.app)
+        with client.websocket_connect("/ws") as ws:
+            ws.send_json({"type": "query", "text": "   "})
+            ws.send_json({"type": "query", "text": "real one"})
+            msg = ws.receive_json()
+        self.assertEqual(msg.get("type"), "chunk")
+        self.assertEqual(msg.get("text"), "ok")
+
+    def test_no_engine_returns_graceful_message(self):
+        """Engine not initialized (e.g. still starting up) — should send a
+        clear status message, not hang or drop the connection."""
+        from fastapi.testclient import TestClient
+
+        self.web_ui._conversation_engine = None
+        client = TestClient(self.web_ui.app)
+        with client.websocket_connect("/ws") as ws:
+            ws.send_json({"type": "query", "text": "hi"})
+            messages = [ws.receive_json() for _ in range(2)]
+        types = [m.get("type") for m in messages]
+        self.assertEqual(types, ["chunk", "done"])
+        self.assertIn("not initialized", messages[0]["text"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

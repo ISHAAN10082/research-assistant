@@ -431,6 +431,7 @@ class PantheonV2:
         """Run multi-round debate within a single domain."""
         turns: list[AgentTurn] = []
         agent_history: dict[str, list[dict]] = {aid: [] for aid in agent_ids}
+        self._last_round_turns: list[AgentTurn] = []  # reset per domain — no cross-domain leakage
 
         for rnd in range(rounds):
             emit(f"\n**Round {rnd+1}/{rounds}**\n")
@@ -442,15 +443,21 @@ class PantheonV2:
             # Run all agents in this round concurrently
             round_results = await asyncio.gather(*round_tasks, return_exceptions=True)
 
+            this_round_turns: list[AgentTurn] = []
             for aid, result in zip(agent_ids, round_results):
                 if isinstance(result, Exception):
                     logger.error(f"Agent {aid} failed: {result}")
                     continue
                 agent_turn, response = result
                 turns.append(agent_turn)
+                this_round_turns.append(agent_turn)
                 agent_history[aid].append({"role": "assistant", "content": response})
                 self._session_responses.setdefault(aid, []).append(response)
                 emit(f"\n**{agent_turn.persona_name}**: {response[:600]}{'...' if len(response)>600 else ''}\n")
+
+            # Make this round's turns visible to _agent_turn's next-round context
+            # build (see round_num != 0 branch below) — this is what was missing.
+            self._last_round_turns = this_round_turns
 
             # After round 1+: check for echo chambers; inject antagonism if needed
             if rnd >= 1 and self.drift and len(agent_ids) >= 2:

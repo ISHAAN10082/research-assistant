@@ -20,11 +20,24 @@ DIAGRAM_TYPES = {
     "graph": "graph LR",
 }
 
+# Node-label rule appended to every prompt below: Mermaid's flowchart/graph
+# grammar treats a bare "(" inside a "[...]" label as the start of a *different*
+# node shape, not literal text — "SM[Smooth (Differentiable) Manifold]" is a
+# real parse error, not a style nit. Confirmed directly against mermaid@10.6.1:
+# `SM[Smooth (Differentiable) Manifold]` throws "Parse error ... got 'PS'".
+# The fix Mermaid itself defines for this is wrapping the label in quotes.
+_LABEL_SAFETY_RULE = (
+    "\n\nIMPORTANT: if any node label contains parentheses, brackets, pipes, "
+    'or other punctuation, wrap the whole label in double quotes, e.g. '
+    'SM["Smooth (Differentiable) Manifold"] — never SM[Smooth (Differentiable) Manifold]. '
+    "Unquoted punctuation inside a node label is a Mermaid parse error, not just a style issue."
+)
+
 DIAGRAM_PROMPTS = {
-    "flowchart": "Create a Mermaid flowchart (flowchart TD syntax) showing the process/algorithm for: {topic}\n\nOutput ONLY the raw Mermaid code, no markdown fences, no explanation.",
-    "mindmap": "Create a Mermaid mindmap showing key concepts and relationships for: {topic}\n\nUse mindmap syntax. Output ONLY raw Mermaid code.",
-    "sequence": "Create a Mermaid sequence diagram showing the interactions/steps for: {topic}\n\nUse sequenceDiagram syntax. Output ONLY raw Mermaid code.",
-    "graph": "Create a Mermaid graph (graph LR syntax) showing entities and relationships for: {topic}\n\nOutput ONLY raw Mermaid code.",
+    "flowchart": "Create a Mermaid flowchart (flowchart TD syntax) showing the process/algorithm for: {topic}\n\nOutput ONLY the raw Mermaid code, no markdown fences, no explanation." + _LABEL_SAFETY_RULE,
+    "mindmap": "Create a Mermaid mindmap showing key concepts and relationships for: {topic}\n\nUse mindmap syntax. Output ONLY raw Mermaid code." + _LABEL_SAFETY_RULE,
+    "sequence": "Create a Mermaid sequence diagram showing the interactions/steps for: {topic}\n\nUse sequenceDiagram syntax. Output ONLY raw Mermaid code." + _LABEL_SAFETY_RULE,
+    "graph": "Create a Mermaid graph (graph LR syntax) showing entities and relationships for: {topic}\n\nOutput ONLY raw Mermaid code." + _LABEL_SAFETY_RULE,
     "timeline": "Create a Mermaid timeline showing chronological events for: {topic}\n\nUse timeline syntax. Output ONLY raw Mermaid code.",
 }
 
@@ -32,6 +45,21 @@ DIAGRAM_PROMPTS = {
 def emit(msg: str) -> None:
     """Helper to emit status messages."""
     log.info(msg)
+
+
+def _quote_risky_node_labels(code: str) -> str:
+    """
+    Second line of defense against the same LLM mistake the prompt now warns
+    about: an unquoted flowchart/graph node label containing parentheses (or
+    other punctuation Mermaid's grammar reads as a different node-shape
+    delimiter) — e.g. SM[Smooth (Differentiable) Manifold] is a genuine parse
+    error (confirmed against mermaid@10.6.1: "Parse error ... got 'PS'"), not
+    a style nit. Auto-wraps the label in quotes — Mermaid's own documented
+    fix — rather than trusting prompt instructions alone to prevent it.
+    """
+    def _fix(m):
+        return f'{m.group(1)}["{m.group(2)}"]'
+    return re.sub(r'\b(\w+)\[([^"\[\]\n]*[(){}][^"\[\]\n]*)\]', _fix, code)
 
 
 async def generate_diagram(
@@ -116,6 +144,7 @@ async def generate_diagram(
             mermaid_code = mermaid_code[:-3]
 
         mermaid_code = mermaid_code.strip()
+        mermaid_code = _quote_risky_node_labels(mermaid_code)
 
         if not mermaid_code:
             return {

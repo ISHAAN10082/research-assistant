@@ -103,6 +103,31 @@ def _start_model_warmup():
         except Exception as e:
             log.warning("Media dir setup failed: %s", e)
 
+        try:
+            # The rapid-mlx server process staying resident ("warm" per its
+            # step-05 naming) does NOT mean the first inference is fast — MLX
+            # lazily JIT-compiles its compute graph on first use. Measured
+            # directly: first reflex-tier completion after a Jarvis restart
+            # took 14.1s, the next (identical shape) took 0.3s. Firing one
+            # throwaway completion here forces that one-time cost into
+            # startup instead of onto the user's first REFLEX-tier query.
+            import urllib.request
+            import json as _json
+            from config import MLX_BASE_URL, MLX_MODEL
+            req = urllib.request.Request(
+                f"{MLX_BASE_URL}/chat/completions",
+                data=_json.dumps({
+                    "model": MLX_MODEL,
+                    "messages": [{"role": "user", "content": "hi"}],
+                    "max_tokens": 1,
+                }).encode(),
+                headers={"Content-Type": "application/json"},
+            )
+            urllib.request.urlopen(req, timeout=30)
+            log.info("Local MLX reflex model warmed")
+        except Exception as e:
+            log.debug("MLX reflex warm-up skipped: %s", e)
+
     threading.Thread(target=_warm, daemon=True, name="model-warmup").start()
 
 
@@ -190,6 +215,12 @@ def main():
 
     log.info("Starting Jarvis...")
     log.info("  offline=%s  voice=%s  ptt=%s", args.offline, not args.no_voice, args.ptt)
+
+    # Register SIGTERM/SIGINT/atexit handlers explicitly, on the main thread,
+    # before any background threads start — previously only registered as an
+    # accidental side effect of some other code path importing agents.cleanup.
+    from agents.cleanup import setup_shutdown_handlers
+    setup_shutdown_handlers()
 
     if args.port:
         _cfg.WEB_PORT = args.port

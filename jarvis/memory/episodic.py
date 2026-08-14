@@ -105,6 +105,24 @@ def store_edus(edus: list[dict], conversation_id: str = "") -> list[str]:
         upsert_chunks(MEM_COLLECTION, doc_ids, texts, metadatas)
         log.debug("Stored %d EDUs", len(texts))
 
+        # For EDUs the model didn't already flag as a contradiction, check for
+        # unflagged near-duplicates so conflicts don't silently coexist with
+        # equal weight in recall(). High-similarity-but-unreviewed matches are
+        # logged (not auto-suppressed — the model's own explicit `type` +
+        # `supersedes` tagging above is the higher-confidence signal recall()
+        # actually acts on; pure embedding similarity can't reliably tell
+        # "same claim, changed my mind" from "two related but compatible facts").
+        for text, edu_meta in zip(texts, metadatas):
+            if edu_meta["type"] == "contradiction":
+                continue
+            candidates = detect_contradictions(text)
+            if candidates:
+                log.debug(
+                    "Possible unflagged contradiction for EDU %r: %s",
+                    text[:80],
+                    [c.get("id") for c in candidates],
+                )
+
     return ids
 
 
@@ -156,6 +174,16 @@ def recall(
         for entity in (entity_filter or [])
         if str(entity).strip()
     }
+
+    # EDUs the model explicitly marked as superseded by a later contradiction —
+    # these shouldn't compete on equal footing with the fact that replaced them.
+    superseded_ids = {
+        r.get("metadata", {}).get("supersedes")
+        for r in results
+        if r.get("metadata", {}).get("type") == "contradiction"
+        and r.get("metadata", {}).get("supersedes")
+    }
+
     weighted = []
     for r in results:
         meta = r.get("metadata", {})
@@ -176,6 +204,11 @@ def recall(
             entity_matches = len(filter_entities & _metadata_entities(meta))
         entity_boost = min(1.35, 1.0 + 0.12 * entity_matches) if entity_matches else 0.92 if filter_entities else 1.0
         r["weighted_score"] = r.get("score", 0) * (0.5 + 0.5 * weight) * entity_boost
+
+        if r.get("id") in superseded_ids:
+            r["weighted_score"] *= 0.15
+            r["superseded"] = True
+
         weighted.append(r)
 
     weighted.sort(key=lambda x: x["weighted_score"], reverse=True)
@@ -204,34 +237,15 @@ def _increment_access(docs: list[dict]):
 
 def apply_temporal_decay():
     """
-    Nightly job: apply decay to all EDUs.
-    EDUs with weight < 0.05 are marked as decayed (not deleted).
+    No-op by design. Used to precompute a `decay_weight` field nothing read —
+    recall() already computes the identical formula live, at query time, which
+    is strictly more accurate than a nightly-precomputed value (decay changes
+    continuously; a number computed at 2AM is already stale by the next
+    query). Kept as a callable so its schedulers (pipeline/nightly.py's
+    job1_memory_consolidation, agents/heartbeat.py's cleanup_memory) don't
+    need restructuring.
     """
-    from retrieval.dense import get_collection
-
-    col = get_collection(MEM_COLLECTION)
-    results = col.get(include=["metadatas"])
-    if not results["ids"]:
-        return
-
-    now = time.time()
-    updates_ids  = []
-    updates_meta = []
-
-    for doc_id, meta in zip(results["ids"], results["metadatas"]):
-        if meta is None:
-            continue
-        age_days = (now - meta.get("timestamp", now)) / 86_400
-        recency  = math.exp(-EDU_DECAY_LAMBDA * age_days)
-        access   = meta.get("access_count", 0)
-        weight   = EDU_DECAY_ALPHA * recency + (1 - EDU_DECAY_ALPHA) * min(access / 10.0, 1.0)
-        meta["decay_weight"] = round(weight, 4)
-        updates_ids.append(doc_id)
-        updates_meta.append(meta)
-
-    if updates_ids:
-        col.update(ids=updates_ids, metadatas=updates_meta)
-        log.info("Applied temporal decay to %d EDUs", len(updates_ids))
+    return
 
 
 def detect_contradictions(new_edu_text: str, threshold: float = 0.90) -> list[dict]:

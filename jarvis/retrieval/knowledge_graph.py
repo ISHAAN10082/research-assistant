@@ -3,6 +3,12 @@ Lightweight Knowledge Graph for multi-hop retrieval.
 
 Builds an entity co-occurrence graph from KB summaries and expands queries
 with related entities during retrieval.
+
+Persisted separately from memory/lightrag.py's graph (`{entities, relations,
+community_summaries}` schema) even though both live under ~/.jarvis/ — this
+module's `{nodes, edges}` co-occurrence graph used to share lightrag's exact
+filename, so whichever nightly job wrote last silently clobbered the other's
+schema. Keep GRAPH_PATH distinct from lightrag's _GRAPH_PATH.
 """
 from __future__ import annotations
 
@@ -21,7 +27,7 @@ from config import JARVIS_DIR
 
 log = logging.getLogger(__name__)
 
-GRAPH_PATH = Path(JARVIS_DIR) / "knowledge_graph.json"
+GRAPH_PATH = Path(JARVIS_DIR) / "kg_cooccurrence.json"
 
 _STOPWORDS = {
     "the", "a", "an", "and", "or", "but", "if", "then", "this", "that", "these", "those",
