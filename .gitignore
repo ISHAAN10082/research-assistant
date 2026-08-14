@@ -53,6 +53,20 @@ Icon
 .Spotlight-V100
 .Trashes
 
+# ── Personal (kept local, not shipped in the public repo) ─────────────────────
+# PhD-application / interview-prep material, not project documentation.
+ablation_study.py
+nanoResearch.py
+docs/EXECUTIVE_SUMMARY.md
+docs/FIRST_WEEK_ACTIONS.md
+docs/README_KARPATHY_ANALYSIS.md
+docs/START_HERE.txt
+docs/ARTIFACTS_INDEX.md
+docs/INTERVIEW_DEFENSE_GUIDE.md
+docs/FUNDAMENTALS_CURRICULUM.md
+docs/DESIGN_MANIFESTO.md
+docs/jarvis_grand_enhancement_plan.md
+
 # ── Jarvis runtime data ────────────────────────────────────────────────────────
 # These live in ~/.jarvis/ — not in the repo
 nohup.out

@@ -189,8 +189,6 @@ pip install -r requirements.txt
 5. **Zero-cost operation** — all providers have free tiers; no credit card required to run full system
 6. **Graceful degradation** — every subsystem falls back to a working state
 
-See [`docs/DESIGN_MANIFESTO.md`](docs/DESIGN_MANIFESTO.md) for the full design philosophy.
-
 ---
 
 ## Project Structure

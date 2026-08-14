@@ -391,8 +391,6 @@ FEATURE_HEARTBEAT         = os.getenv("FEATURE_HEARTBEAT", "1") == "1"
 FEATURE_LIBRARY_DISCOVERY = os.getenv("FEATURE_LIBRARY_DISCOVERY", "1") == "1"
 # Council of Scientists — persona-based epistemic debate (DEEP_RESEARCH only)
 FEATURE_COUNCIL           = os.getenv("FEATURE_COUNCIL", "1") == "1"
-# Source quality matrix — learned Q[source][domain] scores
-FEATURE_SOURCE_QUALITY    = os.getenv("FEATURE_SOURCE_QUALITY", "1") == "1"
 # Contextual chunk preparation — prepend doc context before embedding (-49% retrieval failures)
 FEATURE_CONTEXTUAL_INGEST = os.getenv("FEATURE_CONTEXTUAL_INGEST", "0") == "1"  # off by default, opt-in
 
@@ -405,9 +403,6 @@ COUNCIL_PERSONA_MAX_TOKENS = int(os.getenv("COUNCIL_PERSONA_MAX_TOKENS", "400"))
 COUNCIL_ROUNDS            = int(os.getenv("COUNCIL_ROUNDS", "1"))
 # Provider used for persona generation (fast + generous quota)
 COUNCIL_PROVIDER          = os.getenv("COUNCIL_PROVIDER", "gemma3_12b")
-
-# ── Source Quality Matrix paths ────────────────────────────────────────────────
-SOURCE_QUALITY_PATH = JARVIS_DIR / "source_quality.json"
 
 # ── OpenCitations (free, no key) ───────────────────────────────────────────────
 OPENCITATIONS_BASE = "https://api.opencitations.net/index/v2"

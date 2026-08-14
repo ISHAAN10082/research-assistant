@@ -12,7 +12,7 @@ sounddevice>=0.4.6
 numpy>=1.26
 scipy>=1.12
 groq>=0.11
-deepgram-sdk>=3.5
+# Deepgram is called via raw REST (aiohttp), not this SDK — intentionally not a dependency.
 # silero-vad is loaded via torch.hub — torch required
 torch>=2.2
 torchaudio>=2.2
@@ -83,7 +83,7 @@ python-pptx>=0.6.23
 # Requires NOAA_CDO_TOKEN env var: https://www.ncdc.noaa.gov/cdo-web/token
 
 # ── Enhanced retrieval ────────────────────────────────────────────────────────
-lancedb>=0.4.0          # faster vector DB alternative to ChromaDB
+# lancedb>=0.4.0          # faster ChromaDB alternative — never actually wired in, not a live dependency
 # nano-graphrag>=0.1.0    # Optional: knowledge graph RAG
 
 # ── MLX (Apple Silicon only) ──────────────────────────────────────────────────
@@ -108,3 +108,7 @@ dspy>=2.5                      # self-optimizing prompts (MIPROv2)
 # mermaid-cli (mmdc) — install via: npm install -g @mermaid-js/mermaid-cli
 # typst — install via: brew install typst
 # manim — install via: pip install manim (optional, heavy)
+
+# ── Optional UI conveniences (lazy-imported, app degrades gracefully without) ──
+pynput>=1.7             # global hotkeys (main.py) — disabled silently if absent
+qrcode[pil]>=7.4         # QR code for iPhone pairing (web_ui.py) — falls back to a text link
