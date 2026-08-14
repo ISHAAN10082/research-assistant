@@ -657,6 +657,84 @@ class ConversationEngine:
                 meta["latency_ms"] = int((time.monotonic() - t0) * 1000)
             return
 
+        # ── MCP command (!mcp [server] [tool] [json_args]) ────────────────────
+        # The MCP client (agents/mcp_client.py) already exists and is wired
+        # into the coding agent loop as a tool the LLM can call autonomously.
+        # It was never reachable from regular chat. A full provider-agnostic
+        # autonomous tool-calling loop for the main engine (parse a tool-call
+        # intent out of the model's own text, across ~20 backends with
+        # inconsistent native function-calling support) is a much bigger,
+        # riskier change than this pass should take on. This gives explicit
+        # user-invoked access instead — same shape as !debate/!council/etc —
+        # so any server configured in ~/.jarvis/mcp.json (Claude Desktop's
+        # own config format) is usable today without waiting on that.
+        if first_word == "!mcp":
+            args_str = stripped[len("!mcp"):].strip()
+            log.info("MCP command: args='%s'", args_str[:80])
+            if status_callback:
+                await status_callback(json.dumps({"type": "think_start"}))
+
+            try:
+                from agents.mcp_client import MCPRegistry
+                from pathlib import Path as _Path
+                if not hasattr(self, "_mcp_registry"):
+                    self._mcp_registry = MCPRegistry()
+                    mcp_config = _Path.home() / ".jarvis" / "mcp.json"
+                    if mcp_config.exists():
+                        self._mcp_registry.load_config(str(mcp_config))
+
+                parts = args_str.split(maxsplit=2)
+
+                if not parts:
+                    if not self._mcp_registry.available_servers:
+                        yield (
+                            "No MCP servers configured. Add one to `~/.jarvis/mcp.json` "
+                            "(same format as Claude Desktop):\n"
+                            "```json\n"
+                            '{"mcpServers": {"filesystem": {"command": "npx", '
+                            '"args": ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"]}}}\n'
+                            "```"
+                        )
+                    else:
+                        await self._mcp_registry.connect_all()
+                        tools = await self._mcp_registry.list_all_tools()
+                        if not tools:
+                            yield (
+                                f"Configured servers ({', '.join(self._mcp_registry.available_servers)}) "
+                                "— no tools discovered (check they started correctly)."
+                            )
+                        else:
+                            lines = [f"**{len(tools)} tool(s)** across {len(self._mcp_registry.connected_servers)} server(s):\n"]
+                            for t in tools:
+                                lines.append(f"- `{t.server_name}.{t.name}` — {t.description or 'no description'}")
+                            lines.append('\nCall one: `!mcp <server> <tool> {"arg": "value"}`')
+                            yield "\n".join(lines)
+                elif len(parts) == 1:
+                    yield "Usage: `!mcp <server> <tool> [json_args]` — run `!mcp` alone to list available tools."
+                else:
+                    server, tool = parts[0], parts[1]
+                    raw_args = parts[2] if len(parts) > 2 else ""
+                    try:
+                        call_args = json.loads(raw_args) if raw_args.strip() else {}
+                    except json.JSONDecodeError as je:
+                        yield f"Couldn't parse args as JSON: {je}"
+                        call_args = None
+                    if call_args is not None:
+                        result = await self._mcp_registry.call_tool(server, tool, call_args)
+                        result_text = result if isinstance(result, str) else json.dumps(result, indent=2)
+                        yield f"**{server}.{tool}** →\n```\n{result_text[:4000]}\n```"
+            except Exception as exc:
+                log.error("MCP command error: %s", exc, exc_info=True)
+                yield f"MCP call failed: {exc}"
+
+            if status_callback:
+                await status_callback(json.dumps({"type": "think_end", "total_ms": 0}))
+            self._state = State.IDLE
+            if meta is not None:
+                meta["tier"] = "mcp"
+                meta["latency_ms"] = int((time.monotonic() - t0) * 1000)
+            return
+
         # ── Classify ────────────────────────────────────────────────────────
         await emit_think_start()
         await emit_think_step("→", "classify", "analyzing query complexity and intent")
@@ -735,7 +813,8 @@ class ConversationEngine:
                 "- `!finetune` — train a personal micro-LLM on your conversation history (MLX LoRA, Apple Silicon)\n"
                 "- `!bench` — full benchmark suite: eval quality + latency profiling + memory usage\n"
                 "- `!eval` — run the quality + security eval suite against Jarvis\n"
-                "- `!meeting` — scan ~/Downloads for audio recordings and transcribe them\n\n"
+                "- `!meeting` — scan ~/Downloads for audio recordings and transcribe them\n"
+                "- `!mcp [server] [tool] [json_args]` — call any MCP-compatible tool server (configure in ~/.jarvis/mcp.json); run `!mcp` alone to list what's available\n\n"
                 "**Voice**\n"
                 "- Full voice mode with Deepgram STT — start with `python main.py` (without `--no-voice`)\n\n"
                 "**What to try:**\n"
@@ -1057,8 +1136,24 @@ class ConversationEngine:
             QueryTier.COGNITION:     6000,
             QueryTier.DEEP_RESEARCH: 10000,   # ~36s Groq / ~5s Cerebras
         }
+        # REFLEX responses get cached (router.py's exact-match SemanticCache) —
+        # now that REFLEX prompts are static (see _build_system_prompt above),
+        # identical queries actually hit that cache instead of missing on
+        # volatile context every time. Caching implicitly assumes the model's
+        # output is deterministic for a given prompt; at temperature=0.7 it
+        # isn't. Measured directly: a quantized local model that answers
+        # "what is 9+9" correctly ~19/20 times will still occasionally sample
+        # a wrong token sequence — and with caching now actually active, that
+        # one wrong answer gets frozen and served to every identical query
+        # for the rest of its TTL instead of being independently re-rolled.
+        # Low temperature for REFLEX only — COGNITION/DEEP_RESEARCH respond
+        # fresh each time (no caching there) and want normal variability.
+        _tier_temperature = {
+            QueryTier.REFLEX: 0.15,
+        }
         thinking_budget = _tier_budget.get(tier, None)
         max_tokens      = _tier_max_tokens.get(tier, 8192)
+        temperature     = _tier_temperature.get(tier, 0.7)
 
         # ── Build message list (fit to provider request limits) ─────────────
         history = self._history[-12:]   # last 6 turns
@@ -1112,6 +1207,7 @@ class ConversationEngine:
             thinking_budget=thinking_budget,
             max_tokens=max_tokens,
             provider_override=_reflex_provider,
+            temperature=temperature,
         ):
             if self._state == State.INTERRUPTED:
                 break
